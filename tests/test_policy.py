@@ -30,10 +30,10 @@ def test_session_on_off(tmp_path):
 def test_global_off_wins(tmp_path):
     p = mk(tmp_path)
     p.enable_session("s", True, NOW)
-    p.set_global(False)
+    p.set_global(False, NOW)
     ok, reason = p.check("s", NOW)
     assert not ok and "switched off" in reason
-    p.set_global(True)
+    p.set_global(True, NOW)
     assert p.check("s", NOW)[0]
 
 
@@ -41,7 +41,7 @@ def test_cfg_enabled_false_is_default(tmp_path):
     p = mk(tmp_path, enabled=False)
     p.enable_session("s", True, NOW)
     assert not p.check("s", NOW)[0]
-    p.set_global(True)
+    p.set_global(True, NOW)
     assert p.check("s", NOW)[0]
 
 
@@ -145,5 +145,5 @@ def test_reads_fresh(tmp_path):
     a, b = mk(tmp_path), mk(tmp_path)
     a.enable_session("s", True, NOW)
     assert b.check("s", NOW)[0]
-    a.set_global(False)
+    a.set_global(False, NOW)
     assert not b.check("s", NOW)[0]
