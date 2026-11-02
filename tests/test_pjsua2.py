@@ -4,8 +4,10 @@ Needs the pjsua2-python wheel. The test marked `network` also needs sip.linphone
 """
 
 import math
+import socket
 import struct
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,7 +18,8 @@ from callmaibe import paths
 from callmaibe.audio import FRAME_BYTES, SAMPLE_RATE
 from callmaibe.config import Config
 from callmaibe.telephony import create
-from callmaibe.telephony.pjsua2 import Pjsua2Call, Pjsua2Telephony
+from callmaibe.telephony import pjsua2 as backend
+from callmaibe.telephony.pjsua2 import Pjsua2Call, Pjsua2Telephony, _ca_file
 
 
 @pytest.fixture
@@ -46,8 +49,63 @@ def test_start_stop_twice_without_account(home):
     assert (paths.logs_dir() / "pjsip.log").exists()
 
 
+def test_ca_file_uses_the_configured_bundle(tmp_path):
+    ca = tmp_path / "ca.pem"
+    ca.write_text("pem")
+    assert _ca_file(str(ca)) == str(ca)
+
+
+def test_ca_file_missing_configured_bundle_is_an_error(tmp_path):
+    with pytest.raises(ValueError, match="does not exist"):
+        _ca_file(str(tmp_path / "missing.pem"))
+
+
+def test_ca_file_falls_back_to_a_known_system_bundle(tmp_path, monkeypatch):
+    bundle = tmp_path / "bundle.crt"
+    bundle.write_text("pem")
+    monkeypatch.setattr(backend.ssl, "get_default_verify_paths",
+                        lambda: SimpleNamespace(openssl_cafile=str(tmp_path / "absent.pem")))
+    monkeypatch.setattr(backend, "_CA_FILES", (str(tmp_path / "also-absent.crt"), str(bundle)))
+    assert _ca_file("") == str(bundle)
+
+
+def test_tls_without_a_ca_bundle_fails_closed(home, monkeypatch):
+    monkeypatch.setattr(backend.ssl, "get_default_verify_paths",
+                        lambda: SimpleNamespace(openssl_cafile=""))
+    monkeypatch.setattr(backend, "_CA_FILES", ())
+    cfg = offline_cfg()
+    cfg.account.transport = "tls"
+    tel = Pjsua2Telephony(cfg)
+    with pytest.raises(ValueError, match="no CA bundle"):
+        tel.start()
+    cfg.account.tls_verify = False                 # the explicit opt-out still starts
+    tel = Pjsua2Telephony(cfg)
+    tel.start()
+    tel.stop()
+
+
+@pytest.mark.network
+def test_tls_rejects_a_certificate_issued_for_another_name(home, monkeypatch):
+    # Same server, reached by IP: the certificate is valid but names sip.linphone.org,
+    # so a name check must refuse it before any REGISTER answer can arrive.
+    monkeypatch.setenv("CALLMAIBE_SIP_PASSWORD", "definitely-wrong")
+    cfg = Config()
+    cfg.account.uri = f"sip:callmaibe-nonexistent-test-user@{socket.gethostbyname('sip.linphone.org')}"
+    cfg.account.transport = "tls"
+    tel = Pjsua2Telephony(cfg)
+    tel.start(reg_wait_s=0)
+    try:
+        code = tel.wait_registration(30)
+        assert code is not None, "no REGISTER outcome within 30 s"
+        assert "ECERTVERIF" in tel.last_reg_reason, (code, tel.last_reg_reason)
+        assert not tel.registered
+    finally:
+        tel.stop()
+
+
 @pytest.mark.network
 def test_tls_registration_with_fake_credentials_is_rejected(home, monkeypatch):
+    # Runs with certificate checking on (the default), so a 4xx also proves the check passes.
     monkeypatch.setenv("CALLMAIBE_SIP_PASSWORD", "definitely-wrong")
     cfg = Config()
     cfg.account.uri = "sip:callmaibe-nonexistent-test-user@sip.linphone.org"

@@ -16,11 +16,13 @@ import heapq
 import itertools
 import logging
 import queue
+import ssl
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
+from pathlib import Path
 
 import pjsua2 as pj
 
@@ -42,6 +44,24 @@ _TRANSPORTS = {
 }
 _PROTO_NAMES = {getattr(pj, n): n.removeprefix("PJMEDIA_TP_PROTO_")
                 for n in dir(pj) if n.startswith("PJMEDIA_TP_PROTO_")}
+_CA_FILES = (
+    "/etc/ssl/certs/ca-certificates.crt",    # Debian, Ubuntu (WSL)
+    "/etc/pki/tls/certs/ca-bundle.crt",      # Fedora, RHEL
+    "/etc/ssl/cert.pem",                     # macOS, Alpine
+)
+
+
+def _ca_file(configured: str) -> str:
+    """The CA bundle that TLS server certificates are checked against."""
+    if configured:
+        if not Path(configured).is_file():
+            raise ValueError(f"account.tls_ca_file {configured!r} does not exist")
+        return configured
+    for p in (ssl.get_default_verify_paths().openssl_cafile, *_CA_FILES):
+        if p and Path(p).is_file():
+            return p
+    raise ValueError("no CA bundle found to check the SIP server's TLS certificate: set "
+                     "account.tls_ca_file, or account.tls_verify = false for a private server")
 
 
 def _audio_format() -> "pj.MediaFormatAudio":
@@ -454,6 +474,14 @@ class Pjsua2Telephony(Telephony):
 
     def _init(self) -> None:
         cfg = self._cfg
+        # Config errors first: once the Endpoint singleton exists, a raise keeps it alive in
+        # the traceback and the next pj.Endpoint() in this process aborts.
+        transport = cfg.account.transport.lower()
+        if transport not in _TRANSPORTS:
+            raise ValueError(f"account.transport must be tls, tcp or udp, not {transport!r}")
+        verify = transport == "tls" and cfg.account.tls_verify
+        ca_file = _ca_file(cfg.account.tls_ca_file) if verify else ""
+
         ep = self._ep = pj.Endpoint()
         ep.libCreate()
 
@@ -486,14 +514,15 @@ class Pjsua2Telephony(Telephony):
         ep.libInit(epc)
         ep.audDevManager().setNullDev()
 
-        transport = cfg.account.transport.lower()
-        if transport not in _TRANSPORTS:
-            raise ValueError(f"account.transport must be tls, tcp or udp, not {transport!r}")
         tcfg = pj.TransportConfig()
         tcfg.port = self._sip_port
         if transport == "tls":
-            tcfg.tlsConfig.verifyServer = False
-            log.warning("TLS server certificate is NOT verified (no CA bundle configured yet)")
+            tcfg.tlsConfig.verifyServer = verify
+            if verify:
+                tcfg.tlsConfig.CaListFile = ca_file
+                log.info("TLS: checking the server certificate against %s", ca_file)
+            else:
+                log.warning("TLS server certificate is NOT verified (account.tls_verify = false)")
         tid = ep.transportCreate(_TRANSPORTS[transport], tcfg)
         ep.libStart()
         self._set_codecs()

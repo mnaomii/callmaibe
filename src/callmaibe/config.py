@@ -15,6 +15,8 @@ class AccountCfg:
     username: str = ""                              # auth user; defaults to the uri's user part
     password_env: str = "CALLMAIBE_SIP_PASSWORD"
     transport: str = "tls"                          # tls | tcp | udp
+    tls_verify: bool = True                         # check the server certificate; false only for private servers
+    tls_ca_file: str = ""                           # trusted CA bundle (PEM); empty = the system bundle
     stun: list[str] = field(default_factory=lambda: ["stun.linphone.org"])
     turn_server: str = ""                           # host:port, empty = no TURN
     turn_username: str = ""
