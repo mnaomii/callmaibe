@@ -11,6 +11,13 @@ hundred times faster, `math.inf` never sleeps.
                incoming=[0.5, speech_pcm, 3.0], hangup_at_s=None)
     call = tel.dial("sip:me@example.org")
 
+An incoming call is simulated with `ring()`; the test plays the human:
+
+    tel.set_inbound(lambda who: who == "me@example.org")
+    ring = tel.ring("sip:me@example.org", incoming=[0.5, speech_pcm], give_up_after_s=30)
+    call = tel.wait_incoming(5)       # is `ring`; call.answer() accepts it
+    ring.press("1")                   # call.read_dtmf() returns "1"
+
 `incoming` segments are PCM bytes or a number of seconds of silence. Once the
 script runs out the line delivers silence. All `hangup_at_s`, `answer_after_s`
 values are virtual seconds (measured from answer for `hangup_at_s`).
@@ -19,10 +26,11 @@ values are virtual seconds (measured from answer for `hangup_at_s`).
 import math
 import threading
 import time
-from collections.abc import Iterable
+from collections import deque
+from collections.abc import Callable, Iterable
 
 from ..audio import FRAME_BYTES, FRAME_MS, SAMPLE_RATE, SAMPLE_WIDTH
-from .base import Call, CallState, EndReason, Telephony
+from .base import Call, CallState, EndReason, Telephony, address
 
 FRAME_S = FRAME_MS / 1000
 SILENCE = bytes(FRAME_BYTES)
@@ -52,10 +60,18 @@ class FakeCall(Call):
         speed: float = 100.0,
         full_duplex: bool = True,
         error_detail: str = "500 fake error",
+        inbound: bool = False,
+        caller: str = "",
+        give_up_after_s: float | None = None,
     ):
         if answer != "answer" and answer not in _OUTCOMES:
             raise ValueError(f"unknown answer behaviour {answer!r}")
         self.uri = uri
+        self.incoming = inbound
+        self.caller = caller
+        self.refused_with: int | None = None     # incoming: refused before ringing (486 / 403)
+        self.rejected_with: int | None = None    # incoming: our reject() code
+        self._dtmf: deque[str] = deque()
         self.full_duplex = full_duplex
         self.end_detail = ""
         self._answer = answer
@@ -78,6 +94,10 @@ class FakeCall(Call):
         self.played = bytearray()        # audio actually sent to the callee
         self.queued_bytes = 0            # everything ever passed to play()
         self.stop_count = 0
+        if inbound and give_up_after_s is not None:
+            t = threading.Timer(self._real(give_up_after_s), self._give_up)
+            t.daemon = True
+            t.start()
 
     # --- helpers -------------------------------------------------------
     @property
@@ -96,6 +116,11 @@ class FakeCall(Call):
         self.end_detail = detail
         self._cv.notify_all()
 
+    def _give_up(self) -> None:
+        with self._cv:
+            if self._state is CallState.RINGING:
+                self._finish(EndReason.REMOTE_HANGUP)
+
     # --- Call API ------------------------------------------------------
     @property
     def state(self) -> CallState:
@@ -108,6 +133,12 @@ class FakeCall(Call):
     def wait_answered(self, timeout_s: float) -> CallState:
         with self._cv:
             if self._state is not CallState.RINGING:
+                return self._state
+            if self.incoming:
+                self._cv.wait_for(lambda: self._state is not CallState.RINGING,
+                                  self._real(timeout_s))
+                if self._state is CallState.RINGING:
+                    self._finish(EndReason.NO_ANSWER)
                 return self._state
             if self._answer == "answer" and self._answer_after <= timeout_s:
                 delay, result = self._answer_after, None
@@ -176,10 +207,42 @@ class FakeCall(Call):
         with self._cv:
             self._finish(EndReason.LOCAL_HANGUP)
 
+    def answer(self) -> None:
+        if not self.incoming:
+            raise RuntimeError("only an incoming call can be answered")
+        with self._cv:
+            if self._state is CallState.RINGING:
+                self._state = CallState.ACTIVE
+                self._last_due = time.monotonic()
+                self._cv.notify_all()
+
+    def reject(self, code: int = 486) -> None:
+        if not self.incoming:
+            raise RuntimeError("only an incoming call can be rejected")
+        with self._cv:
+            if self._state is not CallState.ENDED:
+                self.rejected_with = code
+                self._finish(EndReason.LOCAL_HANGUP)
+
+    def read_dtmf(self, timeout_s: float) -> str | None:
+        with self._cv:
+            self._cv.wait_for(lambda: self._dtmf or self._state is CallState.ENDED,
+                              self._real(timeout_s))
+            return self._dtmf.popleft() if self._dtmf else None
+
     # --- test helpers --------------------------------------------------
     def remote_hangup(self) -> None:
         with self._cv:
             self._finish(EndReason.REMOTE_HANGUP)
+
+    def press(self, digits: str) -> None:
+        """The human presses keypad keys; read_dtmf() returns them one at a time."""
+        with self._cv:
+            self._dtmf.extend(digits)
+            self._cv.notify_all()
+
+
+_INBOUND_OPTS = {"incoming", "hangup_at_s", "speed", "full_duplex", "give_up_after_s"}
 
 
 class FakeTelephony(Telephony):
@@ -187,9 +250,13 @@ class FakeTelephony(Telephony):
 
     def __init__(self, **defaults):
         self._defaults = defaults
+        self._speed = defaults.get("speed", 100.0)
         self._next: list[dict] = []
         self._registered = False
         self.calls: list[FakeCall] = []
+        self._allow: Callable[[str], bool] | None = None
+        self._ringing: deque[FakeCall] = deque()
+        self._ring_cv = threading.Condition()
 
     def script(self, **kwargs) -> None:
         self._next.append(kwargs)
@@ -211,6 +278,45 @@ class FakeTelephony(Telephony):
         call = FakeCall(uri, **kwargs)
         self.calls.append(call)
         return call
+
+    def set_inbound(self, allow: Callable[[str], bool] | None) -> None:
+        self._allow = allow
+
+    def ring(self, caller: str = "sip:me@example.org", **script) -> FakeCall:
+        """A softphone calls us. Refused (486 / 403) or queued for wait_incoming()."""
+        script = {k: v for k, v in script.items() if k not in ("answer", "answer_after_s")}
+        kwargs = {**{k: v for k, v in self._defaults.items() if k in _INBOUND_OPTS}, **script}
+        who = address(caller)
+        call = FakeCall(caller, inbound=True, caller=who, **kwargs)
+        self.calls.append(call)
+        allow = self._allow
+        try:
+            ok = allow is not None and bool(allow(who))
+        except Exception:  # noqa: BLE001 - a failing check refuses, like pjsua2
+            ok = False
+        if not ok:
+            call.refused_with = 486 if allow is None else 403
+            with call._cv:
+                call._finish(EndReason.LOCAL_HANGUP)
+            return call
+        with self._ring_cv:
+            self._ringing.append(call)
+            self._ring_cv.notify_all()
+        return call
+
+    def wait_incoming(self, timeout_s: float) -> FakeCall | None:
+        real = 0.0 if math.isinf(self._speed) else timeout_s / self._speed
+        end = time.monotonic() + real
+        with self._ring_cv:
+            while True:
+                while self._ringing:
+                    call = self._ringing.popleft()
+                    if call.state is not CallState.ENDED:
+                        return call
+                left = end - time.monotonic()
+                if left <= 0:
+                    return None
+                self._ring_cv.wait(left)
 
     @property
     def last_call(self) -> FakeCall | None:

@@ -1,0 +1,1 @@
+{"session_id": "s-3", "transcript_path": "/tmp/g.json", "cwd": "/work/app", "timestamp": "2026-11-02T10:00:00Z", "hook_event_name": "Notification", "notification_type": "ToolPermission", "message": "Gemini needs permission to run a shell command", "details": {"tool": "run_shell_command"}}

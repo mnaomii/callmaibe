@@ -68,9 +68,23 @@ class DaemonClient:
         except DaemonError:
             return False
 
+    def sessions(self) -> dict:
+        return self._req("GET", "/v1/sessions", timeout=3)
+
     def ensure_running(self, wait_s: float = SPAWN_WAIT_S) -> None:
         if self.is_up():
             return
+        self.spawn()
+        deadline = time.monotonic() + wait_s
+        while time.monotonic() < deadline:
+            if self.is_up():
+                return
+            time.sleep(0.5)
+        raise DaemonError(f"daemon did not come up within {wait_s:.0f}s "
+                          f"(see {paths.logs_dir() / 'daemon.log'})")
+
+    def spawn(self) -> None:
+        """Start the daemon detached, without waiting for it."""
         kwargs: dict = {}
         if sys.platform == "win32":
             kwargs["creationflags"] = (subprocess.DETACHED_PROCESS
@@ -81,10 +95,3 @@ class DaemonClient:
         with (paths.logs_dir() / "daemon-spawn.log").open("ab") as log:
             subprocess.Popen(runtime.daemon_command(self.cfg), env=runtime.daemon_env(self.cfg),
                              stdin=subprocess.DEVNULL, stdout=log, stderr=log, **kwargs)
-        deadline = time.monotonic() + wait_s
-        while time.monotonic() < deadline:
-            if self.is_up():
-                return
-            time.sleep(0.5)
-        raise DaemonError(f"daemon did not come up within {wait_s:.0f}s "
-                          f"(see {paths.logs_dir() / 'daemon.log'})")

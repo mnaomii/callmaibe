@@ -48,11 +48,15 @@ def daemon_command(cfg: Config) -> list[str]:
 
 
 def daemon_env(cfg: Config) -> dict[str, str]:
-    """WSL has no keyring, so passwords read on the Windows side go to the daemon process only."""
+    """WSL has no keyring, so secrets read on the Windows side (passwords, the PIN hash) go to
+    the daemon process only."""
     env = dict(os.environ)
     if uses_wsl(cfg):
+        from . import pin
+
         secrets = {cfg.account.password_env: cfg.account.password,
-                   cfg.account.turn_password_env: cfg.account.turn_password}
+                   cfg.account.turn_password_env: cfg.account.turn_password,
+                   cfg.inbound.pin_env: pin.stored(cfg)}
         env.update({name: value for name, value in secrets.items() if value})
         env["WSLENV"] = ":".join(filter(None, [env.get("WSLENV", ""), *secrets]))
     return env

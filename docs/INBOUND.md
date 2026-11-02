@@ -1,0 +1,404 @@
+# Inbound calls: phone in to check on your agents
+
+Status: S1 and M1 built (calling in, PIN, briefing, messages). Live connect is M2. Local only, not committed.
+Research date: 2026-11-02. Facts marked (unverified) come from secondary sources.
+
+## Goal
+
+Call your agent's SIP address from any softphone at any time, hear what every running
+coding-agent session is doing, and talk to one of them. Several sessions at once, in any
+mix of harnesses (Claude Code, Codex CLI, Gemini CLI, Copilot CLI, Cursor, OpenCode, ...),
+on Linux, macOS or Windows.
+
+## Design principles
+
+1. **The core never touches a harness.** Telephony, lobby, call legs, policy and speech know
+   nothing about Claude Code or any other agent. They talk to sessions only through the
+   Session Bus (a small local HTTP API).
+2. **Adapters run inside the harness's own environment**, as the session's MCP server and
+   hook commands. That one rule handles WSL vs Windows, containers and remote dev: whatever
+   can reach the harness is already running next to it.
+3. **Two universal channels, one optional upgrade.**
+   - MCP tools = how an agent *talks* on the call (every harness has MCP).
+   - Hooks = how the phone *gets noticed* at a tool boundary or end of turn (every major
+     harness now has hooks with a "keep going" signal).
+   - A wake API = how an *idle* session gets woken. Only some harnesses have one; it is an
+     optional adapter.
+4. **Graceful degradation, said out loud.** Each session has a capability tier, and the
+   lobby says what is possible ("Gemini is idle and can't be woken from the phone. Want to
+   leave a message?").
+5. **Content-free doorbell.** Whatever wakes or nudges a session only says "the user is on
+   the phone for you, call `call_pickup`". The conversation itself flows through MCP tool
+   results, the same trusted path outbound calls use today.
+6. **Documented interfaces by default.** Anything undocumented sits behind feature detection
+   with a documented fallback, and `callmaibe doctor` tests it on the user's machine.
+7. **Any SIP provider, any softphone.** Phone numbers (a SIP trunk) and a browser phone
+   (WebRTC) can come later as more `Telephony` backends.
+
+## The voice experience
+
+| Style | Feels like | Picking a session | Verdict |
+|---|---|---|---|
+| Switchboard | an old phone menu | "say one for..." | predictable, slow past 3 sessions |
+| **Briefing** | a chief of staff | a number, a name, or "the one that needs me" | **recommended** |
+| Straight through | a voicemail inbox | connects to the most urgent session | used automatically with one session |
+| Operator | an AI receptionist | you ask, it relays | later add-on: slower, costs an extra session |
+
+```
+Phone: Hi. Three agents are running. Two needs you: thesis, a question about the chart.
+       One is done: callmaibe. Three is still working on the API tests.
+You:   Two.
+Phone: Putting you through to thesis.
+Agent: Hi, I'm halfway through the results chapter. Should the chart use log scale?
+You:   Yes. Switch to one.
+```
+
+- Urgent first: waiting for you, then finished, then working.
+- **Stable numbers** for as long as a session lives; also names and "the one that needs me".
+- The phone itself handles "switch to...", "back", "who else", "leave a message for three:
+  ...", keypad digits and hang-up. Only short phrases that start with a command word count,
+  so "switch the chart to log scale" still reaches the agent.
+- The briefing is daemon code, no LLM: instant, free, private.
+
+## Capability tiers
+
+| Tier | Status in the briefing | Busy session | Idle session |
+|---|---|---|---|
+| **A: Live** | live (harness API) | reached between tool calls | woken now |
+| **B: Boundary** | from hooks | reached at the next tool boundary or end of turn | message waits for your next prompt |
+| **C: Presence** | "running in folder X" | message only | message only |
+
+- Every session with our MCP server is at least tier C.
+- Installing our hooks lifts it to B.
+- A wake adapter lifts it to A.
+- A session reports its tier; the lobby never promises more.
+
+## Harness matrix (latest versions, 2026-11-02)
+
+| Harness | Notice a busy session (hook) | End-of-turn "keep going" | Wake idle / API | Live status |
+|---|---|---|---|---|
+| Claude Code | PostToolUse `additionalContext` | Stop `decision: block` | inbox pipe/socket (message format undocumented); channels (dev flag every launch) | `claude agents --json` |
+| Codex CLI | PostToolUse `additionalContext` | Stop `decision: block` | app-server `turn/start` / `turn/steer`, only if the TUI runs `--remote` on an app-server (experimental) | app-server `thread/status/changed` |
+| Gemini CLI | AfterTool `additionalContext` | AfterAgent `deny` + reason | none official | hooks |
+| Copilot CLI | postToolUse `additionalContext` | agentStop `block` | SDK server mode (unverified) | hooks |
+| Cursor | postToolUse `additional_context` | stop `followup_message` | none local (cloud agents only) | hooks (CLI coverage unverified) |
+| OpenCode | plugin `tool.execute.after` | plugin `session.idle` | `POST /session/:id/prompt_async`, when its server is on | `GET /session/status` |
+| Kiro CLI | postToolUse | stop `block` | none | hooks |
+| Goose, Cline, Windsurf, Zed, Amp | partial or unverified | | Goose `goosed` API (unverified) | |
+
+Standards checked:
+
+- **MCP**: no standard server-to-model push exists. The Triggers & Events working group is
+  only "ideating" one.
+- **MCP 2026-07-28**: removes protocol sessions and the initialize handshake, and deprecates
+  roots and sampling. So we must not rely on any of those.
+- **ACP** (Agent Client Protocol): one client owns the agent process. It cannot attach to a
+  session you started in your terminal.
+- **A2A** (Agent2Agent protocol): no coding harness accepts external tasks over it natively.
+
+Optional universal wake: `callmaibe run -- <any terminal agent>` runs the agent in a pseudo
+terminal and types the doorbell when it is idle. It works with any CLI agent, but types into
+your terminal, so it is opt-in.
+
+## Architecture
+
+```
+ softphone --SIP/TLS--> provider --> daemon
+                                     |-- Telephony   inbound + outbound, caller check, PIN
+                                     |-- Lobby       briefing, voice commands, transfers
+                                     |-- Calls       one physical call, many legs
+                                     |-- Policy      outbound switches; separate inbound switch
+                                     `-- Session Bus /v1 (HTTP 127.0.0.1 + token)
+                                            ^                 ^
+                     register, long-poll    |                 |  normalized events
+                                            |                 |
+   per session:   callmaibe mcp --harness X                  callmaibe hook --harness X <event>
+                  - call_* tools, call_pickup                 - status events
+                  - wake adapter (optional)                   - inject the doorbell at boundaries
+```
+
+### Session identity (no harness ids needed)
+
+- MCP servers get no session id from any harness, and MCP 2026-07-28 drops protocol
+  sessions. So identity stays process-based, as `session.py` does today. It is generalized
+  in two ways:
+  - The hook and the MCP server each send their ancestor PID chain.
+  - The daemon joins them on the **nearest common ancestor**, which is the harness process.
+- This needs no table of process names, so new harnesses work unchanged.
+- Each harness's own `session_id`, title and transcript path come from hook payloads and
+  are stored as attributes.
+- `CALLMAIBE_SESSION` still overrides.
+- Limit: an IDE that runs several chats in one process looks like one session per window.
+- **M1 needs no join.** The briefing and messages come from hooks only, so a session is
+  keyed by `harness:session_id` from the hook payload. M2 has to link the MCP server to its
+  session, either with this join or with a one-time code in the doorbell that `call_pickup`
+  passes back.
+
+### Session Bus API (v1)
+
+| Endpoint | Caller | Purpose |
+|---|---|---|
+| `POST /v1/sessions` | MCP server at startup | register: harness, ancestors, cwd, tier, version |
+| `GET /v1/sessions/{key}/inbox?wait=30` | MCP server | long-poll for rings and messages |
+| `POST /v1/sessions/{key}/events` | hook | `start`, `prompt`, `tool`, `waiting`, `stop`, `end` + title, session id |
+| `GET /v1/sessions/{key}/pending` | hook | anything to inject right now? (fast path) |
+| `GET /v1/sessions` | lobby, `callmaibe sessions` | snapshot for the briefing |
+| `POST /v1/calls/{leg}/pickup` | `call_pickup` tool | claim a waiting leg |
+
+- Anyone can write an adapter in any language: it only has to call these endpoints.
+- The bus is versioned, so adapters and daemon can upgrade independently.
+- **Built in M1**, simpler than the table:
+  - `POST /v1/hooks/{harness}` takes the harness's raw hook payload. The daemon maps it with
+    `harnesses/<harness>.json` and answers with the harness's own JSON, or an empty 200.
+  - Claude Code posts there directly with an HTTP hook, so no process starts per tool call.
+    Codex and Gemini CLI use `callmaibe hook --harness X`, which forwards stdin.
+  - `GET /v1/sessions` is the snapshot (with the token).
+  - The rest of the table is for M2.
+
+### Harness adapters
+
+- **Hook mapping as data**: one small file per harness gives event names, the JSON output
+  for "inject context" and "keep going", and install paths. A new harness usually needs only
+  this file.
+- **Wake adapter as code**, optional:
+
+  ```python
+  class Wake(Protocol):
+      def detect(self, env: dict) -> bool: ...    # feature check, not a version pin
+      def ring(self, note: str) -> bool: ...      # deliver the doorbell; False = could not
+  ```
+
+  First implementations:
+  - `claude-inbox` (spike needed)
+  - `claude-channel` (dev flag)
+  - `opencode-http`
+  - `pty` (opt-in)
+- **Packaging per harness**: `callmaibe setup --harness codex|gemini|cursor|...` writes the
+  MCP config (with `--harness X`), the hooks, and the instructions. The Claude Code plugin
+  stays the richest package.
+- Agent instructions live in the MCP tool descriptions, which every harness passes to the
+  model. Skills and commands are extras where supported.
+
+### When you pick session N
+
+M1 takes messages only. A message is handed over at the agent's **end of turn** (the Stop
+hook makes it continue with the message) or with **your next prompt** there. Not after a
+tool call: a check with Claude Code (2026-11-02) showed the model reads text added there as
+part of the tool's output, and it rightly ignored it as untrusted ("That came from the tool
+output, not from you"). The same text at end of turn or with the prompt was followed. The
+doorbell in M2 has the same problem, so steps 1-2 below will need the end-of-turn hook or a
+`call_*` tool result instead.
+
+1. **Tier A**: ring now. The phone says "putting you through" and plays the thinking cue.
+2. **Tier B, busy**: the next PostToolUse-style hook injects the doorbell. The end-of-turn
+   hook does the same if the turn ends first.
+3. **Tier B, idle, or tier C**: "It can't be woken from the phone. Leave a message?" The
+   message is injected with the next prompt you type there (prompt-submit hook), or with the
+   next `call_*` tool result.
+4. After about 20 s without a pickup, the phone offers the message option anyway.
+5. When the agent calls `call_pickup`, the leg is live. `call_say` / `call_end` work as today.
+   Switching moves the line to a new leg; the old leg's next call returns `transferred`.
+
+## Concurrency: one line, many agents
+
+The daemon gets one **line state machine**. It is the only thing that dials, answers or
+moves the line between agents, and it handles one event at a time, so two events never race.
+
+The core rule: **while a physical call exists, nobody dials a second one.** Every new
+request becomes a *leg* on the call you are already on.
+
+- **Why**: in-band call waiting works with any softphone, needs no hold or resume
+  signalling, and stays fully under our control.
+
+| Line is | Event | What happens |
+|---|---|---|
+| idle | agent calls `call_start` | dial out, as today |
+| idle | you call in | answer: PIN, then the briefing |
+| **dialing you** (not answered yet) | **you call in at the same moment** | **your call wins**: cancel the outgoing call, answer yours, and put you straight through to that agent. Its `call_start` carries on as a leg, so the agent never notices |
+| in a call | another agent calls `call_start` | **call waiting**: at the next pause (never while you talk) a short double beep, then "Thesis wants to talk to you. Say switch, or later." |
+| in a call, waiting announced | you say "switch" | the current agent's next tool result is `transferred` ("the user moved to another agent and may come back"); the waiting agent's `call_start` continues as a live leg |
+| in a call, waiting announced | you say "later" or ignore it | after `ring_timeout_s` the waiting agent gets `line_busy`, with "the user was told you want to talk". The lobby lists it first ("Thesis wanted to talk to you") |
+| in a call | you hang up | waiting agents get `line_busy`. No automatic redial, and their wish shows in the next briefing for 30 minutes |
+| in a call | a second inbound call (another device) | reject with 486 busy |
+| any | two agents call at the same instant | the state machine orders them: the first dials, the second waits |
+
+Details:
+
+- **Several agents waiting**: first in, first announced: "Thesis wants to talk, and one more."
+- **Outbound policy still applies**: a waiting agent needs `/call on` like any outbound
+  call. When you connect to an agent from the lobby, you started it, so no switch is needed.
+- **New agent-facing statuses**: `transferred`, and `line_busy` with a reason. Both say:
+  keep working, and the user can connect you later.
+
+## Telephony (any SIP provider)
+
+- New interface members:
+  - `Telephony.wait_incoming()`
+  - `Call.answer()`
+  - `Call.reject(code)`
+  - `Call.read_dtmf()`
+  - `Call.caller`
+- **Caller allowlist** on the normalized `user@host`, checked before ringing. Unknown callers
+  get 403 with no media.
+- **PIN**: keypad digits (RFC 4733, or SIP INFO), with spoken digits as a fallback for
+  softphones without a keypad.
+- **Keep the line reachable**: re-register every 60-120 s, so NAT keeps the TLS flow open.
+- **Fix TLS certificate checking** before inbound ships. Today `telephony/pjsua2.py:494`
+  sets `verifyServer = False`.
+  - Fix: verify against the OS CA bundle, with a config override and a loud opt-out
+    (`account.tls_verify = false`) for private servers.
+  - Checked 2026-11-02 from WSL: `sip.linphone.org:5061` presents a Let's Encrypt
+    certificate for `sip.linphone.org` that validates against
+    `/etc/ssl/certs/ca-certificates.crt`.
+  - This is independent of inbound and worth doing now.
+- **PIN on Linphone**: the in-call keypad sends RFC 4733 events by default, and SIP INFO is
+  an option. pjsua2 decodes both. The S1 test call confirms it.
+- The daemon's platform is unchanged: native on Linux and macOS, WSL on Windows. Adapters run
+  next to the harness, so nothing else cares where the daemon runs.
+
+### S1 results (2026-11-02, local robot caller)
+
+Built in `telephony/base.py` and `telephony/pjsua2.py`. Tests are in `tests/test_pjsua2.py`
+(a robot account in the same Endpoint calls ours on 127.0.0.1), and the end-to-end run is
+`scripts/spike_inbound.py --robot`.
+
+| Check | Result |
+|---|---|
+| Inbound off (default) | 486 busy, as before |
+| Caller not on the allowlist | 403, and no 180 Ringing is ever sent |
+| Allowed caller | rings (180), `wait_incoming()` returns it, `answer()` connects it |
+| Hello audio | heard by the caller over SRTP + G.722. Whisper transcribed Kokoro's hello correctly |
+| Keypad, RFC 4733 | `1234#` arrives once per key, in order |
+| Keypad, SIP INFO | same |
+| Caller gives up before we answer | `REMOTE_HANGUP`, and a late `answer()` is a no-op |
+| `reject(603)` / `reject(486)` | the caller sees declined / busy |
+| `RTP/SAVP` and `RTP/SAVPF` offers | accepted |
+| Best-effort SRTP (`RTP/AVP` + `a=crypto`) and plain RTP | refused with 488 by pjsua, before `onIncomingCall` |
+
+Found on the way:
+
+- **The committed code aborts the process on any inbound call.** A final answer sent inside
+  `onIncomingCall` frees the INVITE that pjsua still holds
+  (`pjsip_rx_data_free_cloned: Assertion 'rdata' failed`). The fix is to send the answer
+  from the next loop pass.
+- **Encryption depends on the softphone's setting.** The Linphone app answers our offers with
+  `RTP/SAVP`, which says nothing about what it offers when it calls us. If it offers
+  best-effort SRTP, ZRTP or plain RTP, inbound gets 488. The real test call shows which one.
+  Supporting best-effort SDES would need `srtpUse = OPTIONAL`, which also changes our
+  outbound offers, plus a hang-up when the negotiated media is not SRTP.
+
+Real call (2026-11-02, `scripts/spike_inbound.py`, the Linphone app on mobile, LinphoneSDK 5.5):
+
+| Check | Result |
+|---|---|
+| Proxy to our contact | the INVITE arrived over TLS from sip.linphone.org, through WSL's NAT |
+| Allowlist | the caller was `odinite@sip.linphone.org`, matching `callee.uri` |
+| Offer | `RTP/SAVPF` with SDES crypto (AES-GCM and AES-CM suites), so it was accepted |
+| Media | SRTP. ICE completed, and a re-INVITE afterwards was handled |
+| Keypad | `4829#`, every key once, by RFC 4733 (no SIP INFO sent) |
+| Timing | 180 and 200 sent 7 ms apart. The whole call took 14 s |
+
+- **Codec**: the app offers opus, speex/16000, speex/8000, PCMU, PCMA and G.729, but not
+  G.722. So the call ran on PCMU at 8 kHz. The wheel has speex/16000, so listing it after
+  G.722 in `media.codecs` would give wideband audio, and better speech-to-text, for this app.
+  This is not done yet: it changes outbound calls too.
+
+### M1 results (2026-11-02)
+
+Built:
+
+| Piece | Where |
+|---|---|
+| Hook mappings for Claude Code, Codex CLI, Gemini CLI | `harnesses/*.json`, payload fixtures in `tests/fixtures/hooks/` |
+| Hook installer (merges, never clobbers, backups) | `hook_install.py`, `callmaibe hooks install` |
+| Session list, stable numbers, message inbox | `agents.py` (saved in `<home>/agents.json`) |
+| Hook endpoint, session list | `daemon.py` |
+| The lobby: PIN, briefing, commands, messages | `lobby.py`, words in `voice_commands.py` |
+| Answering through the call engine | `CallManager.accept()`: no thinking fillers, the menu always speaks |
+| PIN (salted scrypt hash in the keyring) | `pin.py`, `callmaibe pin set` |
+| Inbound switch and lockout | `policy.py`, `callmaibe inbound on/off/status/unlock` |
+| Inbound in the test line | `telephony/fake.py`: `ring()`, `press()` |
+
+Checked:
+
+- Unit and flow tests on the fake line: PIN right, wrong 3 times (lockout, then 403), no
+  keys, no agents, one agent, several, pick then message, busy line (486), strangers (403).
+- One headless Claude Code run against a test daemon with HTTP hooks: events arrive as
+  `prompt, tool, stop, end`, and the end-of-turn and next-prompt deliveries were followed.
+- The real stack in WSL (pjsua2 on 127.0.0.1, Kokoro, Whisper): a robot caller keyed the
+  PIN, heard the briefing, said "Message for one. Run the tests again", heard the read-back
+  and said bye. The message landed in session 1 ("Run the test again": Whisper dropped one
+  letter).
+
+Not checked yet: a real call from the Linphone app into the lobby with real sessions.
+
+Notes:
+
+- Codex has no notification hook. Its `PermissionRequest` hook stands in for "needs you".
+  New hooks must be trusted once in Codex with `/hooks`.
+- The Gemini CLI docs now say Gemini CLI was replaced by Antigravity CLI (2026-06-18). The
+  mapping is for Gemini CLI.
+- Command hooks start a process per event. On this Windows machine that is 0.7-1.7 s each
+  (Python start-up), so the HTTP hook matters for Claude Code. Codex and Gemini still pay it
+  on every tool call.
+
+## Compatibility and testing
+
+- **Feature detection over version pins**: check the hook payload fields, env vars and API
+  responses at runtime.
+- **Recorded hook payloads per harness version** become test fixtures, so a format change
+  shows up as a failing test.
+- **`callmaibe doctor`** reports each live session's tier and tests its wake adapter.
+- **MCP**: work with the 2025-11-25 and 2026-07-28 revisions. Never depend on protocol
+  sessions, roots or sampling.
+
+## Security
+
+- Calling in is voice remote control of agents that can run commands. Treat it like SSH.
+- Inbound is **off by default**.
+- **Caller allowlist** and **keypad PIN**: 3 tries, then a lockout.
+- The bus uses the same localhost token as today. The hook endpoint also takes requests
+  without it, because harness HTTP hooks can't read the token file. It then needs a JSON
+  body, no `Origin` header and a localhost `Host`, which a web page can't send. The reply
+  only holds messages for the session id in the request.
+- **Nothing from the phone approves a permission prompt**. Each harness's own permission
+  rules still apply.
+- The doorbell carries no instructions, so a forged ring can only make an agent call
+  `call_pickup`, which the daemon checks.
+
+## Making today's code harness-neutral
+
+The Claude-only spots to generalize:
+
+- `session.py:80-102`: looks for a `claude` ancestor. Becomes the ancestor chain + join.
+- `cli.py:66-92`: the hook speaks only Claude's `UserPromptSubmit` format. Becomes
+  `--harness` with mapping files.
+- `setup.py:68, 276-318, 380-389`: installs for Claude Code only. Becomes per-harness
+  installers.
+- Packaging and docs: plugin manifest, skill, README and usage say Claude Code only.
+  Becomes "integrations".
+
+## Plan
+
+| Step | What | Who | Needs you |
+|---|---|---|---|
+| S1 spike | answer an inbound SIP call, play a hello, read keypad digits. **Local part done**, see S1 results | me | **one test call** |
+| S2 spike | wake adapters: Claude inbox format, OpenCode `prompt_async`. **Deferred**: documented interfaces only | me | none |
+| M1 | hook mapping (Claude Code, Codex, Gemini) + sessions + lobby + inbound + PIN + messages. **Built**, see M1 results | subagents: hook mappings, installer and fixtures; command parser; fake telephony. Me: the rest | a test call |
+| M2 | live connect: `call_pickup`, legs, transfers, tier A adapters | me + a subagent for tests | a test call |
+| M3 | Copilot, Cursor, OpenCode, Kiro packages; `callmaibe doctor`; call waiting | subagents | none |
+| Later | operator mode, `pty` wake, SIP trunk / WebRTC backends | | decisions |
+
+## Decisions
+
+Decided (2026-11-02):
+
+- **Voice style**: Briefing.
+- **First harnesses after Claude Code**: Codex, Gemini CLI, OpenCode.
+- **Keypad PIN**: on by default.
+- **Kill switch**: `callmaibe off` blocks outbound only; inbound has its own switch.
+
+- **Documented interfaces only** (decided after S1): no Claude inbox message format and no
+  transcript titles. Claude Code is tier B: hooks deliver to a busy session, and an idle one
+  keeps the message for your next prompt. S2 is deferred. A wake adapter can come back later
+  as an opt-in, off by default.

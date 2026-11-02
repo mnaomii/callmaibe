@@ -1,0 +1,1 @@
+{"session_id": "s-2", "transcript_path": "/tmp/r.jsonl", "cwd": "/work/app", "model": "gpt-5", "hook_event_name": "PostToolUse", "turn_id": "t1", "tool_name": "Bash", "tool_use_id": "call_1", "tool_input": {"command": "pytest -q"}, "tool_response": "3 passed", "permission_mode": "default"}

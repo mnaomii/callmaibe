@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 
 from . import config, runtime
 from .client import DaemonClient, DaemonError
@@ -90,6 +91,171 @@ def cmd_hook(policy: Policy) -> int:
     return 0
 
 
+def cmd_hook_harness(cfg: config.Config, policy: Policy, harness: str) -> int:
+    """A harness hook: pass the payload to the daemon and print its reply. Never fails the
+    harness: a missing daemon or a bad payload just means no reply."""
+    import urllib.request
+
+    from . import harnesses, paths
+
+    try:
+        raw = sys.stdin.buffer.read()
+        data = json.loads(raw.decode("utf-8") or "{}")
+        ev = harnesses.load(harness).event(data) if isinstance(data, dict) else None
+    except ValueError as e:
+        print(f"callmaibe hook: {e}", file=sys.stderr)
+        return 0
+    if ev is None:
+        return 0
+    client = DaemonClient(cfg)
+    if ev.kind == "start" and policy.inbound_on() and not client.is_up():
+        client.spawn()                           # so the phone can reach this session later
+        return 0
+    headers = {"Content-Type": "application/json"}
+    try:
+        headers["Authorization"] = "Bearer " + paths.token_file().read_text().strip()
+    except OSError:
+        pass
+    req = urllib.request.Request(f"{client.base}/v1/hooks/{harness}", data=raw, method="POST",
+                                 headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=2) as r:
+            out = r.read()
+    except OSError:
+        return 0
+    if out.strip():
+        sys.stdout.write(out.decode("utf-8"))
+    return 0
+
+
+def _restart_daemon(cfg: config.Config) -> str:
+    """Restart a running daemon so it reads the PIN again; it starts on demand otherwise."""
+    client = DaemonClient(cfg)
+    if not client.is_up():
+        return ""
+    try:
+        if client.status("").get("active_call"):
+            return "The daemon is on a call; it uses the new PIN after its next restart."
+        client.shutdown()
+        deadline = time.monotonic() + 15
+        while client.is_up() and time.monotonic() < deadline:
+            time.sleep(0.3)
+        client.ensure_running()
+    except DaemonError as e:
+        return f"Could not restart the daemon ({e}); it uses the new PIN after its next restart."
+    return "Daemon restarted with the new PIN."
+
+
+def cmd_pin(cfg: config.Config, action: str) -> int:
+    import getpass
+
+    from . import credentials, pin
+
+    if not cfg.account.uri:
+        print("error: configure the account first (callmaibe setup)", file=sys.stderr)
+        return 1
+    key = pin.key(cfg)
+    if action == "status":
+        where = ("env " + cfg.inbound.pin_env) if os.environ.get(cfg.inbound.pin_env) else (
+            "keyring" if credentials.get(key) else "")
+        print(f"PIN: {'set (' + where + ')' if where else 'not set'}")
+        return 0 if where else 1
+    if not credentials.backend_name():
+        print("error: no OS keyring here; run this on the machine you use the agents on",
+              file=sys.stderr)
+        return 1
+    if action == "delete":
+        print("PIN deleted" if credentials.delete(key) else "no PIN stored")
+        policy = Policy(cfg.policy)
+        if policy.inbound_on() and cfg.inbound.require_pin:
+            policy.set_inbound(False)
+            print("Calling in is now off: it needs a PIN.")
+        if note := _restart_daemon(cfg):
+            print(note)
+        return 0
+    first = getpass.getpass(f"New PIN ({pin.MIN_LEN}-{pin.MAX_LEN} digits): ")
+    if why := pin.weakness(first):
+        print(f"error: {why}; nothing stored", file=sys.stderr)
+        return 1
+    if first != getpass.getpass("Again: "):
+        print("error: not matching; nothing stored", file=sys.stderr)
+        return 1
+    credentials.set(key, pin.hash_pin(first))
+    print("PIN stored (only a hash of it).")
+    if note := _restart_daemon(cfg):
+        print(note)
+    return 0
+
+
+def cmd_inbound(cfg: config.Config, policy: Policy, action: str) -> int:
+    from . import hook_install, pin
+    from .lobby import Lobby
+
+    if action == "on":
+        if cfg.inbound.require_pin and not pin.stored(cfg):
+            print("error: set a PIN first: callmaibe pin set", file=sys.stderr)
+            return 1
+        policy.set_inbound(True)
+        print("Calling in is ON.")
+    elif action == "off":
+        policy.set_inbound(False)
+        print("Calling in is OFF.")
+    elif action == "unlock":
+        policy.unlock_inbound()
+        print("Lockout cleared.")
+    lobby = Lobby(None, None, None, policy, cfg)        # only for its checks
+    ready, why = lobby.ready()
+    print(f"calling in: {'ready' if ready else 'not ready: ' + why}")
+    print(f"who may call: {', '.join(sorted(lobby.allowed())) or 'nobody'}")
+    print(f"number to call: {cfg.account.uri or '(no account)'}")
+    hooked = [h for h in ("claude", "codex", "gemini") if hook_install.installed(h)]
+    print(f"agent hooks installed for: {', '.join(hooked) or 'none (callmaibe hooks install)'}")
+    if action == "on":
+        try:
+            DaemonClient(cfg).ensure_running()
+            print("daemon: up")
+        except DaemonError as e:
+            print(f"daemon: {e}")
+    return 0
+
+
+def cmd_sessions(cfg: config.Config) -> int:
+    try:
+        data = DaemonClient(cfg).sessions()
+    except DaemonError as e:
+        print(f"daemon: {e}", file=sys.stderr)
+        return 1
+    rows = data.get("sessions", [])
+    for a in rows:
+        extra = a["need"] or a["prompt"]
+        mail = f"  [{a['messages_waiting']} message(s) waiting]" if a["messages_waiting"] else ""
+        print(f"{a['number']:>2}  {a['name'][:24]:<24} {a['label'][:12]:<12} "
+              f"{a['state']:<9} {a['since_s'] // 60:>4} min  {extra[:60]}{mail}")
+    if not rows:
+        print("no agent sessions seen (are the hooks installed? callmaibe hooks status)")
+    inb = data.get("inbound", {})
+    print(f"calling in: {'ready' if inb.get('ready') else 'not ready: ' + inb.get('reason', '?')}")
+    return 0
+
+
+def cmd_hooks(cfg: config.Config, action: str, harnesses: list[str]) -> int:
+    from . import hook_install
+
+    for h in harnesses:
+        if action == "status":
+            print(f"{h}: {'installed' if hook_install.installed(h) else 'not installed'}")
+            continue
+        if action == "install":
+            lines = hook_install.install(h, port=cfg.daemon.port)
+        else:
+            lines = hook_install.remove(h)
+        for msg in lines:
+            print(msg)
+    if action == "install":
+        print("Restart the agent sessions (or review the new hooks in them) to load the hooks.")
+    return 0
+
+
 def cmd_test_call(cfg: config.Config, policy: Policy) -> int:
     key = f"test-call-{os.getpid()}"
     policy.grant_once(key)
@@ -152,10 +318,22 @@ def main(argv: list[str] | None = None) -> int:
         ("daemon", "run the daemon in the foreground"), ("mcp", "run the MCP server"),
         ("status", "show policy, daemon and active call"),
         ("on", "lift the global kill switch"), ("off", "global kill switch: block all calls"),
-        ("unsnooze", "clear snooze"), ("hook", "Claude Code UserPromptSubmit hook"),
+        ("unsnooze", "clear snooze"),
         ("test-call", "place a test call that echoes what you say"),
+        ("sessions", "list the agent sessions the phone knows about"),
     ]:
         sub.add_parser(name, help=hlp)
+    hk = sub.add_parser("hook", help="hook command (stdin: the harness's hook payload)")
+    hk.add_argument("--harness", default=None,
+                    help="claude, codex, gemini; without it: Claude Code's /call hook")
+    pn = sub.add_parser("pin", help="the keypad PIN for calling in (stored as a hash)")
+    pn.add_argument("action", choices=["set", "delete", "status"])
+    ib = sub.add_parser("inbound", help="calling in to check on agents: its own on/off switch")
+    ib.add_argument("action", choices=["on", "off", "status", "unlock"])
+    hs = sub.add_parser("hooks", help="install the agent hooks that calling in needs")
+    hs.add_argument("action", choices=["install", "remove", "status"])
+    hs.add_argument("--harness", action="append", choices=["claude", "codex", "gemini"],
+                    help="repeatable; default: claude")
     sp = sub.add_parser("snooze", help="block calls for a while")
     sp.add_argument("duration", type=parse_duration, help="30m, 2h, 90s")
     from . import setup as setup_wizard
@@ -181,6 +359,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "password":
         return cmd_password(cfg, args.action, args.turn)
+    if args.cmd == "pin":
+        return cmd_pin(cfg, args.action)
+    if args.cmd == "sessions":
+        return cmd_sessions(cfg)
+    if args.cmd == "hooks":
+        return cmd_hooks(cfg, args.action, args.harness or ["claude"])
     policy = Policy(cfg.policy)
     try:
         match args.cmd:
@@ -198,7 +382,11 @@ def main(argv: list[str] | None = None) -> int:
             case "session":
                 print(session_action(policy, args.action, args.session or session_key()))
             case "hook":
+                if args.harness:
+                    return cmd_hook_harness(cfg, policy, args.harness)
                 return cmd_hook(policy)
+            case "inbound":
+                return cmd_inbound(cfg, policy, args.action)
             case "test-call":
                 return cmd_test_call(cfg, policy)
     except DaemonError as e:

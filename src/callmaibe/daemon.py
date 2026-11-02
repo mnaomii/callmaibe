@@ -7,6 +7,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -19,6 +20,7 @@ from .status import Status, TurnResult
 log = logging.getLogger("callmaibe.daemon")
 
 _UP = {Status.IN_CALL, Status.NO_REPLY}
+MAX_BODY = 8 * 1024 * 1024       # hook payloads carry tool output
 _KEEP_PERMIT = {Status.NO_ANSWER, Status.BUSY, Status.LINE_BUSY, Status.ERROR, Status.UNAVAILABLE}
 
 
@@ -27,7 +29,8 @@ def _result(status: Status, reason: str = "", call_id: str = "") -> dict:
 
 
 def make_server(cfg: Config, manager: Any, policy: Policy,
-                host: str | None = None, port: int | None = None) -> ThreadingHTTPServer:
+                host: str | None = None, port: int | None = None, *,
+                registry: Any = None, lobby: Any = None) -> ThreadingHTTPServer:
     owners: dict[str, str] = {}
     lock = threading.Lock()
 
@@ -70,6 +73,30 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
             drop_owner(call_id)
         return res.to_dict()
 
+    def do_hook(harness: str, payload: dict) -> dict | None:
+        """A harness's hook payload -> the harness's own JSON reply, or None for no reply."""
+        from . import harnesses
+
+        if registry is None:
+            return None
+        mapping = harnesses.load(harness)
+        ev = mapping.event(payload)
+        if ev is None:
+            return None
+        text = registry.on_event(ev, mapping.label)
+        return mapping.render(ev.kind, text) if text else None
+
+    def sessions() -> dict:
+        now = time.time()
+        out = []
+        for a in registry.snapshot() if registry is not None else []:
+            out.append({"number": a.number, "name": a.name, "harness": a.harness,
+                        "label": a.label, "state": a.state, "since_s": round(now - a.since),
+                        "cwd": a.cwd, "need": a.need, "prompt": a.prompt,
+                        "messages_waiting": len(a.inbox)})
+        ready, why = lobby.ready() if lobby is not None else (False, "not supported here")
+        return {"sessions": out, "inbound": {"ready": ready, "reason": why}}
+
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -92,8 +119,27 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
             given = self.headers.get("Authorization", "")
             return bool(token) and hmac.compare_digest(given, f"Bearer {token}")
 
+        def _local_json(self) -> bool:
+            """A same-machine JSON POST, not a browser: harness HTTP hooks carry no token.
+
+            Browsers can't send application/json cross-site without a preflight, always
+            send Origin on such requests, and a DNS-rebinding page has a foreign Host.
+            """
+            port = self.server.server_address[1]
+            hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
+            ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            return (ctype == "application/json" and "Origin" not in self.headers
+                    and self.headers.get("Host", "") in hosts)
+
+        def _send_empty(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
         def _body(self) -> dict:
             n = int(self.headers.get("Content-Length") or 0)
+            if n > MAX_BODY:
+                raise ValueError(f"body over {MAX_BODY} bytes")
             raw = self.rfile.read(n) if n else b"{}"
             data = json.loads(raw or b"{}")
             if not isinstance(data, dict):
@@ -107,9 +153,12 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
                     "ok": True, "version": __version__,
                     "registered": getattr(self.server, "registered", None),
                     "backend": cfg.media.backend,
+                    "inbound": lobby.ready()[0] if lobby is not None else False,
                 })
             if not self._authed():
                 return self._send(401, {"error": "unauthorized"})
+            if url.path == "/v1/sessions":
+                return self._send(200, sessions())
             if url.path == "/status":
                 session = parse_qs(url.query).get("session", [""])[0]
                 st = policy.status(session)
@@ -119,6 +168,21 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
 
         def do_POST(self) -> None:
             url = urlparse(self.path)
+            if url.path.startswith("/v1/hooks/"):
+                if not (self._authed() or self._local_json()):
+                    return self._send(401, {"error": "unauthorized"})
+                try:
+                    body = self._body()
+                except (ValueError, TypeError) as e:
+                    return self._send(400, {"error": f"bad request: {e!r}"})
+                try:
+                    out = do_hook(url.path.removeprefix("/v1/hooks/"), body)
+                except ValueError as e:
+                    return self._send(404, {"error": str(e)})
+                except Exception:
+                    log.exception("hook failed")
+                    return self._send_empty()    # never break the agent over our bookkeeping
+                return self._send(200, out) if out else self._send_empty()
             if not self._authed():
                 return self._send(401, {"error": "unauthorized"})
             try:
@@ -140,10 +204,16 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
                 return self._send(200, _result(Status.ERROR, f"{type(e).__name__}: {e}"))
             self._send(404, {"error": "not found"})
 
-    server = ThreadingHTTPServer(
-        (host or cfg.daemon.host, cfg.daemon.port if port is None else port), Handler)
+    server = _Server((host or cfg.daemon.host, cfg.daemon.port if port is None else port), Handler)
     server.daemon_threads = True
     return server
+
+
+class _Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address) -> None:
+        if isinstance(sys.exc_info()[1], ConnectionError):   # a client closed a kept-alive socket
+            return
+        super().handle_error(request, client_address)
 
 
 def _setup_logging() -> None:
@@ -161,13 +231,15 @@ def _setup_logging() -> None:
 
 def serve(cfg: Config) -> None:
     from . import stt, telephony, tts
+    from .agents import Registry
     from .conversation import CallManager
+    from .lobby import Lobby
 
     _setup_logging()
     lock, token = paths.lock_file(), paths.token_file()
     owned = False
 
-    tel = tts_ = stt_ = mgr = server = None
+    tel = tts_ = stt_ = mgr = server = lobby = None
     try:
         tel = telephony.create(cfg)
         tts_ = tts.create(cfg.tts)
@@ -183,7 +255,16 @@ def serve(cfg: Config) -> None:
                     log.exception("warmup failed for %r", comp)
 
         threading.Thread(target=warm, daemon=True).start()
-        server = make_server(cfg, mgr, Policy(cfg.policy))
+        policy = Policy(cfg.policy)
+        registry = Registry()
+        try:
+            lobby = Lobby(tel, mgr, registry, policy, cfg)
+            lobby.start()
+            log.info("call-in: %s", lobby.ready()[1])
+        except NotImplementedError:
+            lobby = None
+            log.info("call-in: not supported by the %s backend", cfg.media.backend)
+        server = make_server(cfg, mgr, policy, registry=registry, lobby=lobby)
         owned = True
         token.write_text(secrets.token_urlsafe(32))
         try:
@@ -200,7 +281,7 @@ def serve(cfg: Config) -> None:
         log.info("daemon shutting down")
         if server:
             server.server_close()
-        for closer in (mgr and mgr.close, tel and tel.stop):
+        for closer in (lobby and lobby.stop, mgr and mgr.close, tel and tel.stop):
             if closer:
                 try:
                     closer()

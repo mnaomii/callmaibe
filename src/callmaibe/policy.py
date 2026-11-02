@@ -1,4 +1,5 @@
-"""Availability policy: global switch, per-session switch, once-permits, snooze, quiet hours.
+"""Availability policy: global switch, per-session switch, once-permits, snooze, quiet hours,
+and the separate switch and PIN lockout for calling in.
 
 State lives in one JSON file that is re-read on every call, so the CLI, the hook and the
 daemon (separate processes) always agree and toggles work while the daemon is down.
@@ -86,6 +87,8 @@ class Policy:
             if not isinstance(data.get(k), dict):
                 data[k] = {}
         data.setdefault("snoozed_until", None)
+        data.setdefault("inbound_enabled", False)
+        data.setdefault("inbound_locked_until", None)
         return data
 
     def _save(self, state: dict, now: datetime) -> None:
@@ -179,3 +182,21 @@ class Policy:
 
     def on_declined(self, now: datetime | None = None) -> None:
         self.snooze(self.cfg.decline_snooze_min, now)
+
+    # calling in: its own switch, independent of the outbound ones above
+    def inbound_on(self) -> bool:
+        return bool(self._load()["inbound_enabled"])
+
+    def set_inbound(self, on: bool, now: datetime | None = None) -> None:
+        self._mutate(now, lambda s, n: s.update(inbound_enabled=bool(on)))
+
+    def inbound_locked_until(self, now: datetime | None = None) -> datetime | None:
+        until = _parse(self._load()["inbound_locked_until"] or "")
+        return until if until and until > _naive(now) else None
+
+    def lock_inbound(self, minutes: float, now: datetime | None = None) -> None:
+        self._mutate(now, lambda s, n: s.update(
+            inbound_locked_until=_iso(n + timedelta(minutes=minutes))))
+
+    def unlock_inbound(self, now: datetime | None = None) -> None:
+        self._mutate(now, lambda s, n: s.update(inbound_locked_until=None))
