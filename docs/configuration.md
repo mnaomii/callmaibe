@@ -78,3 +78,7 @@ wsl_python = "~/.venvs/callmaibe/bin/python"
 ```
 
 `conversation.log_transcripts` is for debugging calls: with it on, the daemon writes each line said and heard (what speech-to-text made of your words) to `<home>/logs/daemon.log`, plus how the phone menu read it (`menu: 'Talk to two.' -> Command(kind='pick', number=2, text='')`). That puts your words in the log, so it is off by default; turn it off again when you are done.
+
+It also logs, after each thing the phone says, what came in from you meanwhile: `while speaking: 1040 frames in (1012 digital silence), level peak -88.1 / mean -90.2 dBFS, voiced 0 (most in a window 0 of 15 needed), barge-in armed`. That answers "why didn't talking over it work?": all digital silence means the phone sent us nothing while it played our voice (its echo canceller muted you); a high peak with few voiced frames means we heard you but didn't count it as speech. Without `log_transcripts` the line is logged at DEBUG. To hear it yourself, `debug_audio` records the same incoming audio to a WAV.
+
+The phone menu (reception) gives speech-to-text its own short list of expected words (the numbers one to five, "list", "bye", "take me back"), so a short "two" is heard right more often. Only menu replies get it; messages and live talk with an agent use `stt.prompt`.

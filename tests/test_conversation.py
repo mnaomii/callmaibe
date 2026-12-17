@@ -43,8 +43,10 @@ class FakeSTT(STT):
     def __init__(self, *replies):
         self.replies = list(replies)
         self.heard: list[int] = []
+        self.hints: list[str] = []
 
-    def transcribe(self, pcm):
+    def transcribe(self, pcm, hint=""):
+        self.hints.append(hint)
         self.heard.append(len(pcm))
         return self.replies.pop(0) if self.replies else ""
 
@@ -449,8 +451,8 @@ def test_check_phrase_is_answered_at_once(cfg, incoming, replies, answered):
 
 def test_check_that_ends_the_turn_is_answered_before_the_full_stt(cfg):
     class SlowSTT(FakeSTT):                # the phrase's STT is still running at the turn end
-        def transcribe(self, pcm):
-            text = super().transcribe(pcm)
+        def transcribe(self, pcm, hint=""):
+            text = super().transcribe(pcm, hint)
             time.sleep(0.2)
             return text
 
@@ -520,11 +522,11 @@ def test_turn_end_reuses_stt_from_the_pauses(cfg, phrases):
 
 def test_failed_phrase_stt_falls_back_to_the_whole_turn(cfg):
     class FlakySTT(FakeSTT):
-        def transcribe(self, pcm):
+        def transcribe(self, pcm, hint=""):
             if not self.heard:
                 self.heard.append(len(pcm))
                 raise RuntimeError("out of memory")
-            return super().transcribe(pcm)
+            return super().transcribe(pcm, hint)
 
     tel = FakeTelephony(speed=100)
     tel.script(incoming=[0.5, speech(1.0), 0.6, speech(1.0), 2.0])
@@ -639,3 +641,18 @@ def test_live_call_reports_speech_and_never_idles_out(make, cfg):
     time.sleep(0.6)
     assert tel.last_call.state is CallState.ACTIVE
     assert not mgr.live("deadbeef", None)
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_while_speaking_levels_logged_with_transcripts(make, cfg, caplog, on):
+    # A real call where barge-in never fired: did their voice reach us during our playback?
+    cfg.conversation.first_turn_grace_s = 0.4
+    cfg.conversation.log_transcripts = on
+    caplog.set_level("INFO", logger="callmaibe")
+    mgr, _, _ = make("wait stop", incoming=[1.0, speech(0.9), 2.0])
+    assert mgr.start(LONG).status is Status.IN_CALL
+    line = next((r.getMessage() for r in caplog.records if "while speaking" in r.getMessage()), "")
+    assert bool(line) is on
+    if on:
+        assert "digital silence" in line and "barge-in armed" in line
+        assert "voiced 0 " not in line and "peak -90.3" not in line

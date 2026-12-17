@@ -37,7 +37,10 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from math import log10
 from pathlib import Path
+
+import numpy as np
 
 from . import paths
 from .audio import FRAME_MS, SAMPLE_RATE
@@ -99,6 +102,7 @@ class _Session:
     cue_only: bool = False              # between turns: the cue sound, no spoken fillers
     cut: threading.Event = field(default_factory=threading.Event)   # cut(): end the turn now
     log_text: bool = False              # conversation.log_transcripts: each line to the log too
+    hint: str = ""                      # words STT should expect in this turn (the phone menu)
 
     def note(self, who: str, text: str) -> None:
         if text:
@@ -112,6 +116,15 @@ def _db(det) -> str:
     return "n/a" if v is None else f"{v:.1f} dBFS"
 
 
+def _rms(frame: bytes) -> float:
+    x = np.frombuffer(frame, dtype="<i2").astype(np.float64)
+    return float(np.sqrt(np.mean(x * x)))
+
+
+def _dbfs(rms: float) -> str:
+    return f"{20 * log10(max(rms, 1.0) / 32768):.1f}"       # 1.0 RMS (-90.3) = digital silence
+
+
 class _CallEnded(Exception):
     pass
 
@@ -123,18 +136,18 @@ class _Cut(Exception):
 class _Peek:
     """STT of one phrase, run in the background during the pause after it."""
 
-    def __init__(self, stt: STT, pcm: bytes, at: int):
+    def __init__(self, stt: STT, pcm: bytes, at: int, hint: str = ""):
         self.at = at                    # frame count when it began
         self.ok = True
         self.text = ""
         self._seen = False
-        self._thread = threading.Thread(target=self._run, args=(stt, pcm),
+        self._thread = threading.Thread(target=self._run, args=(stt, pcm, hint),
                                         name="callmaibe-peek", daemon=True)
         self._thread.start()
 
-    def _run(self, stt: STT, pcm: bytes) -> None:
+    def _run(self, stt: STT, pcm: bytes, hint: str) -> None:
         try:
-            self.text = stt.transcribe(pcm)
+            self.text = stt.transcribe(pcm, hint)
         except Exception:
             log.exception("STT in a pause failed")
             self.ok = False
@@ -232,7 +245,8 @@ class _Ear:
 
     def _phrase_end(self) -> None:
         pcm = self.det.utterance()
-        self._peeks.append(_Peek(self._mgr._stt, pcm[self._phrase_bytes:], at=self._heard))
+        self._peeks.append(_Peek(self._mgr._stt, pcm[self._phrase_bytes:], at=self._heard,
+                                 hint=self._sess.hint))
         self._phrase_bytes = len(pcm)
         self._phrase_s = (self._voiced_at - self._phrase_at) * FRAME_S
         self._phrase_at = self._heard
@@ -261,10 +275,10 @@ class _Ear:
         texts = [p.result() for p in peeks]
         if all(p.ok for p in peeks):
             if not covered:     # speech after the last pause: max_turn_s cut them off, or no pause
-                texts.append(mgr._stt.transcribe(pcm[self._phrase_bytes:]))
+                texts.append(mgr._stt.transcribe(pcm[self._phrase_bytes:], sess.hint))
             text = " ".join(t for t in texts if t)
         else:
-            text = mgr._stt.transcribe(pcm)
+            text = mgr._stt.transcribe(pcm, sess.hint)
         log.info("call %s: timing: turn end -> STT done %.2f s (%d phrases begun in pauses)",
                  sess.call_id, time.monotonic() - t_stt, len(peeks))
         if c.fillers and not self._answered and ends_asking_if_heard(text):
@@ -362,8 +376,9 @@ class CallManager:
                 return None
 
     def say(self, call_id: str, message: str, expect_reply: bool = True,
-            end_silence_ms: int | None = None) -> TurnResult:
-        """`end_silence_ms`: the pause that ends their reply, for this turn (e.g. dictation)."""
+            end_silence_ms: int | None = None, hint: str = "") -> TurnResult:
+        """`end_silence_ms`: the pause that ends their reply, for this turn (e.g. dictation).
+        `hint`: words their reply likely has, for STT (the phone menu's; never free speech)."""
         sess = self._lookup(call_id)
         if sess is None:
             return self._stale(call_id)
@@ -371,6 +386,7 @@ class CallManager:
             if (early := self._resume(sess)) is not None:
                 return early
             try:
+                sess.hint = hint
                 return self._turn(sess, message, expect_reply, end_silence_ms=end_silence_ms)
             except Exception as e:  # noqa: BLE001 - any failure becomes ERROR
                 return self._fail(sess, e)
@@ -382,6 +398,7 @@ class CallManager:
         with sess.op_lock:
             if (early := self._resume(sess)) is not None:
                 return early
+            sess.hint = ""
             try:
                 if message:
                     return self._turn(sess, message, expect_reply=False, ending=True)
@@ -597,6 +614,9 @@ class CallManager:
         armed = False
         need = max(1, (min_ms or self._cfg.conversation.barge_in_min_ms) // FRAME_MS)
         recent: deque[bool] = deque(maxlen=need + 300 // FRAME_MS)   # voiced flags, sliding window
+        # What came in while we spoke, for the log: does their voice reach us over our own?
+        n_in = n_silent = n_voiced = most = 0
+        peak = total = 0.0
         try:
             while True:
                 if errors:
@@ -604,6 +624,10 @@ class CallManager:
                 if sess.cut.is_set():
                     raise _Cut
                 frame = self._read(sess, READ_POLL_S)
+                if frame is not None:
+                    rms = _rms(frame)
+                    n_in, n_silent = n_in + 1, n_silent + (rms < 1.0)
+                    peak, total = max(peak, rms), total + rms
                 if frame is None:
                     if call.state is CallState.ENDED:
                         raise _CallEnded(self._partial(det) if armed else "")
@@ -614,6 +638,8 @@ class CallManager:
                 elif barge:
                     ev = det.feed(frame)
                     recent.append(bool(det.last_voiced))
+                    n_voiced += bool(det.last_voiced)
+                    most = max(most, sum(recent))
                     if sum(recent) >= need:
                         with plock:
                             cancel.set()
@@ -632,6 +658,11 @@ class CallManager:
             cancel.set()
             if not done.is_set():       # barge-in or hangup: don't finish the sentence being made
                 self._tts.stop()
+            log.log(logging.INFO if sess.log_text else logging.DEBUG,
+                    "call %s: while speaking: %d frames in (%d digital silence), level peak %s "
+                    "/ mean %s dBFS, voiced %d (most in a window %d of %d needed), barge-in %s",
+                    sess.call_id, n_in, n_silent, _dbfs(peak), _dbfs(total / max(n_in, 1)),
+                    n_voiced, most, need, "armed" if armed else "not armed" if barge else "off")
 
     def _listen(self, sess: _Session, ear: _Ear, wait_s: float) -> str | None:
         """Listen until they finish saying something to pass on; None if nobody started
@@ -659,7 +690,7 @@ class CallManager:
                 return None
             if ear.in_speech and elapsed >= wait_s + c.max_turn_s + 5:
                 log.warning("call %s: detector never ended the turn; forcing it", sess.call_id)
-                return self._stt.transcribe(ear.det.utterance())
+                return self._stt.transcribe(ear.det.utterance(), sess.hint)
 
     def _held(self, sess: _Session) -> str:
         """What they said while the agent worked, including what they are saying right now."""

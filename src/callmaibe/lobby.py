@@ -48,6 +48,10 @@ PIN_FIRST_KEY_S = 15.0       # waiting for the first keypad press
 PIN_NEXT_KEY_S = 5.0         # between presses
 MAX_SILENCES = 2             # unanswered questions in a row before hanging up
 PROMPT = "Say a number, or bye."
+# Whisper's initial_prompt for menu replies: a lone "two" was heard as "Okay." or "Do it.".
+# Only here, never for messages or live talk: Whisper can tack prompt words onto a transcript.
+# ponytail: fixed one to five; agents past five are still heard, just without the nudge.
+MENU_HINT = "One. Two. Three. Four. Five. List. Bye. Take me back."
 PICKUP_S = 60.0              # waiting for the agent to pick up
 MESSAGE_PAUSE_MS = 2000      # silence that ends a dictated message (other replies: end_silence_ms)
 BUSY_S = 300.0               # the agent silent between turns this long: back to the menu
@@ -287,8 +291,8 @@ class Lobby:
                 self._mgr.end(cid)
 
     def _say(self, cid: str, text: str, reply: bool = True,
-             pause_ms: int | None = None) -> TurnResult:
-        r = self._mgr.say(cid, text, expect_reply=reply, end_silence_ms=pause_ms)
+             pause_ms: int | None = None, hint: str = "") -> TurnResult:
+        r = self._mgr.say(cid, text, expect_reply=reply, end_silence_ms=pause_ms, hint=hint)
         if r.status in _ENDED:
             raise _Gone
         if r.status is Status.TRANSFERRED:              # cut off by the keypad
@@ -418,7 +422,8 @@ class Lobby:
                             text = "Okay, later. " + text
                     # after "Want to leave it a message?" they may say the message itself
                     dictation = target is not None and not talk
-                    r = self._say(cid, text, pause_ms=MESSAGE_PAUSE_MS if dictation else None)
+                    r = self._say(cid, text, pause_ms=MESSAGE_PAUSE_MS if dictation else None,
+                                  hint="" if dictation else MENU_HINT)
                     heard = r.user_said.strip()
                     if not heard:
                         silences += 1

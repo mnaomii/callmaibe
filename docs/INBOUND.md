@@ -550,6 +550,30 @@ to reception replayed it (about 15 s with four agents).
 - The robot scenario now interrupts the briefing with a spoken "Two." and with keypad 2
   (over the briefing read for "List."), and checks the short line twice.
 
+### Third real call: speex/16000 (2026-12-17, 17:35)
+
+- **Talking over the briefing did nothing.** Earlier calls that day on PCMU did cut it off by
+  voice (10:55 and 12:11, right after the PIN), and the robot still does. Every turn's noise
+  floor read -90.3 dBFS, the detector's minimum: between words the app sends digital
+  silence. So the likely cause is the app's echo canceller muting the mic while it plays our
+  voice, which may be stronger on wideband speex. Not proven. Each prompt now logs what came
+  in while it played (`while speaking: ... digital silence, level peak/mean, voiced, barge-in
+  armed`, INFO with `log_transcripts`). All digital silence during the briefing means the app
+  muted you. A high peak with few voiced frames means our side heard you but didn't count it
+  as speech. `debug_audio` records the same audio. Unverified idea for the app: in its audio
+  settings, try with echo cancellation off, or with speex disabled so the call uses PCMU.
+- **"Two" was heard as "Okay."** Menu replies now pass Whisper a short `initial_prompt`
+  (`lobby.MENU_HINT`: one to five, list, bye, take me back). Messages and live talk don't
+  get it. Kokoro bench, 10 voices (5 with non-English accents) x 2 speeds x 16k and
+  8k->16k, base.en: picks 316 -> 356 of 400, non-numbers (okay, bye, list, yes, no, take me
+  back) 192 -> 203 of 240. No new mis-reads of "okay" or "bye" as numbers, and nothing heard
+  from silence or noise. One prompt echo: "Two." -> "Two. Three." (2 of 40). Whisper's
+  `hotwords` scored the same as `initial_prompt`. small.en was worse on 5 voices (144/200
+  vs base.en's 79% overall) and about 1.9 s slower per short reply on this CPU, so base.en
+  stays.
+- "Lista" and "List up/it/them" now count as "list". Not added: "Do it." (an accented
+  "two"), because in the menu it also reads as a yes.
+
 ### Call waiting (built 2026-12-17)
 
 - While you are on a call you made, an agent's `call_start` doesn't dial: it waits (up to

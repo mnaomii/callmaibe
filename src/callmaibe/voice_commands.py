@@ -77,6 +77,7 @@ _REPEAT = re.compile(
     r"(?:can you )?repeat(?: that)?|say (?:that )?again|again|who else|whats running"
     r"|what is running|whos (?:there|here)|who is (?:there|here)|(?:the )?agents|(?:the )?briefing"
     r"|list|the list(?: again)?|sorry|what|pardon"
+    r"|lista|list (?:up|it|them)"         # how Whisper heard a short "List." (benchmark, Kokoro voices)
 )
 _YES = re.compile(
     r"yes(?: please)?|yeah|yep|yup|sure(?: thing)?|please|okay|ok|alright|go ahead|correct"

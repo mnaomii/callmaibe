@@ -12,7 +12,7 @@ from callmaibe.agents import Registry
 from callmaibe.config import Config
 from callmaibe.conversation import CallManager
 from callmaibe.harnesses import Event
-from callmaibe.lobby import Lobby, ago, briefing, detail, short
+from callmaibe.lobby import MENU_HINT, Lobby, ago, briefing, detail, short
 from callmaibe.policy import Policy
 from callmaibe.telephony.base import CallState, EndReason
 from callmaibe.telephony.fake import FakeTelephony, silence
@@ -762,3 +762,22 @@ def test_no_to_a_message_goes_back_to_the_menu_and_bye_hangs_up(world):
     assert w.tts.texts[2].endswith("Want to leave it a message?")
     assert w.tts.texts[3] == "Okay. You're back at reception. Say a number, or list."
     assert w.tts.texts[-1] == "Bye."
+
+
+def test_menu_replies_get_the_stt_hint_messages_and_live_talk_do_not(world):
+    w = world
+    agents(w.reg)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "Two.")
+    me.after(3, "Yes.")
+    me.after(4, "Approve it, it's fine.")
+    me.after(5, "That's all.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.stt.hints == [MENU_HINT, "", "", MENU_HINT]   # pick, yes-to-message, message, bye
+
+
+def test_live_talk_gets_no_stt_hint(world):
+    connected(world)
+    assert world.stt.hints == [MENU_HINT, ""]      # "One." picks; the agent's caller is heard plain
