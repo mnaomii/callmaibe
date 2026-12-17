@@ -225,3 +225,19 @@ def test_harness_injected_prompt_is_not_the_topic(reg):
                  "Claude Code")
     a = reg.snapshot()[0]
     assert (a.prompt, a.state) == ("Fix the chart", WORKING)
+
+
+def test_attribute_tags_are_not_the_topic_either(reg):
+    reg.on_event(ev("prompt", prompt="Fix the chart"), "Claude Code")
+    reg.on_event(ev("prompt", prompt='<agent-message from="two">done</agent-message>'), "Claude Code")
+    reg.on_event(ev("prompt", prompt="<3 this chart, make it blue"), "Claude Code")
+    assert reg.snapshot()[0].prompt == "<3 this chart, make it blue"
+    reg.on_event(ev("prompt", prompt='<task-notification id="1">x'), "Claude Code")
+    assert reg.snapshot()[0].prompt == "<3 this chart, make it blue"
+
+
+@pytest.mark.parametrize("cwd", ["C:\\Users\\nao\\Desktop\\etc\\callmaibe", "C:\\w\\callmaibe\\",
+                                 "/mnt/c/w/callmaibe", "/mnt/c/w/callmaibe/"])
+def test_name_is_the_last_folder_whatever_the_slashes(reg, cwd):
+    reg.on_event(ev("start", cwd=cwd), "Claude Code")
+    assert reg.snapshot()[0].name == "callmaibe"
