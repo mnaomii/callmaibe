@@ -98,6 +98,9 @@ CASES = [
     ("list", "repeat", None, ""),
     ("the list again", "repeat", None, ""),
     ("Sorry?", "repeat", None, ""),
+    ("Who's there?", "repeat", None, ""),
+    ("the agents", "repeat", None, ""),
+    ("the briefing", "repeat", None, ""),
     ("What?", "repeat", None, ""),
     # bye
     ("bye", "bye", None, ""),

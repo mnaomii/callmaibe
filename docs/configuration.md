@@ -50,6 +50,7 @@ fillers = true                 # spoken "yeah", "got it", "let me check"; answer
 keep_transcripts = true
 barge_in = true                # you can interrupt the agent by talking over it
 barge_in_min_ms = 700          # sustained speech needed to interrupt (short noises are ignored)
+reception_barge_in_min_ms = 300  # the same while the call-in menu (reception) speaks, so a lone "two" cuts it off
 first_turn_grace_s = 2.5       # no interrupting the opening message ("hello?" at pickup)
 vad_aggressiveness = 3         # 0-3; higher rejects more line noise
 debug_audio = false            # save incoming audio to <home>/logs/audio/<call_id>-in.wav

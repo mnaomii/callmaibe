@@ -75,7 +75,8 @@ _BYE = re.compile(
 )
 _REPEAT = re.compile(
     r"(?:can you )?repeat(?: that)?|say (?:that )?again|again|who else|whats running"
-    r"|what is running|list|the list(?: again)?|sorry|what|pardon"
+    r"|what is running|whos (?:there|here)|who is (?:there|here)|(?:the )?agents|(?:the )?briefing"
+    r"|list|the list(?: again)?|sorry|what|pardon"
 )
 _YES = re.compile(
     r"yes(?: please)?|yeah|yep|yup|sure(?: thing)?|please|okay|ok|alright|go ahead|correct"

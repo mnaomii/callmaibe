@@ -56,6 +56,8 @@ DOORBELL = ("The user is on the phone right now and wants to talk with you. Pick
             "call_say; call_end hands them back to the phone menu.")
 LEFT = "The user went back to the phone menu and may come back. Keep working."
 BACK = "You're back at reception. "
+REPRISE = "Say a number, or list."   # after BACK: the short line instead of the whole briefing
+KEY_GAP_S = 1.5              # between the digits of an agent number (when more than one could follow)
 WANTED_S = 30 * 60           # how long the briefing says an agent wanted to talk to you
 _ENDED = {Status.ENDED, Status.ENDED_BY_USER, Status.ERROR, Status.NOT_FOUND}
 _CANCEL = {"cancel", "back", "go back", "never mind", "nevermind", "no", "nothing", "undo",
@@ -201,6 +203,7 @@ class Lobby:
         self._leg: _Leg | None = None
         self._old: set[str] = set()      # codes and "call-id session"s of legs that ended
         self._cid: str | None = None     # the call the user made, while it lasts
+        self._keyed: Command | None = None   # the agent number they keyed in; _say() hands it on
         self._wishes: list[_Wish] = []   # agents waiting to talk, oldest first
         self._wanted: dict[str, float] = {}   # name -> when it wanted to talk and couldn't
 
@@ -288,16 +291,35 @@ class Lobby:
         r = self._mgr.say(cid, text, expect_reply=reply, end_silence_ms=pause_ms)
         if r.status in _ENDED:
             raise _Gone
-        if r.status is Status.TRANSFERRED:              # cut off by the star key
-            raise _Reception
+        if r.status is Status.TRANSFERRED:              # cut off by the keypad
+            cmd, self._keyed = self._keyed, None
+            raise _Reception(cmd)
         return r
 
     def _keypad(self, cid: str, call: Call) -> None:
-        """Star, anywhere after the PIN: back to reception, cutting off whatever plays."""
+        """Keys, anywhere after the PIN, cutting off whatever plays. Star: back to reception.
+        An agent's number (digits; with more than nine agents also hash, or a pause): that agent,
+        like saying its number. While an agent talks, digits are not ours."""
+        keys = ""
         while self._cid == cid and call.state is not CallState.ENDED:
-            if call.read_dtmf(0.2) != "*":
+            d = call.read_dtmf(KEY_GAP_S if keys else 0.2)
+            cmd = None
+            if d == "*":
+                log.info("call %s: star pressed", cid)
+                keys = ""
+            elif d is not None and d.isdigit():
+                with self._lock:
+                    if self._leg is not None:
+                        continue
+                keys += d
+                if int(keys) * 10 <= max((a.number for a in self._reg.snapshot()), default=0):
+                    continue                            # a longer number is still possible
+            elif not (keys and (d is None or d == "#")):
                 continue
-            log.info("call %s: star pressed", cid)
+            if keys:                                    # complete: a digit that can't grow, # or a pause
+                cmd, keys = Command("pick", int(keys)), ""
+                log.info("call %s: keyed %s", cid, cmd.number)
+            self._keyed = cmd
             self._mgr.cut(cid)              # what plays stops; in the menu _say() raises _Reception
             with self._lock:
                 leg = self._leg
@@ -360,15 +382,20 @@ class Lobby:
             log.info("call %s: menu: %r -> %s", self._cid, heard, cmd)
         return cmd
 
-    def _overview(self, cid: str, greet: str = "") -> tuple[str, Agent | None]:
-        """The briefing to say, and the agent it is about when there is only one."""
+    def _overview(self, cid: str, greet: str = "",
+                  back: bool = False) -> tuple[str, Agent | None]:
+        """The briefing to say, and the agent it is about when there is only one. Coming `back`
+        to reception with several agents, only a short line (they ask for "list")."""
         agents = self._reg.snapshot()
         now = self._clock()
+        greet += BACK if back else ""
         with self._lock:
             greet += "".join(f"{name} wanted to talk to you. " for name, t in self._wanted.items()
                              if now - t < WANTED_S)
         if not agents:
             self._bye(cid, greet + "No agents are running right now. Bye.")
+        if back and len(agents) > 1:
+            return greet + REPRISE, None
         if len(agents) == 1:
             a = agents[0]
             ask = "Want to talk to it?" if self._reachable(a) else "Want to leave it a message?"
@@ -407,10 +434,13 @@ class Lobby:
                 by_number = {a.number: a for a in agents}
                 cmd, c = None, cmd
                 match c.kind:
+                    case "no" if target is not None and len(agents) > 1:   # not leaving a message
+                        text, target = self._overview(cid, "Okay. ", back=True)
+                        talk = False
                     case "bye" | "no":
                         self._bye(cid)
                     case "repeat" | "reception":
-                        text, target = self._overview(cid, BACK if c.kind == "reception" else "")
+                        text, target = self._overview(cid, back=c.kind == "reception")
                         talk = target is not None and self._reachable(target)
                     case "pick":
                         a = by_number.get(c.number or 0)
@@ -470,7 +500,7 @@ class Lobby:
                     return (f"{nxt.name} can't come to the phone right now. "
                             "Want to leave it a message?"), nxt
                 return f"{BACK}There's no number {say_number(why.number or 0)}. {PROMPT}", None
-            return self._overview(cid, (f"{a.name} is still busy. " if why == "busy" else "") + BACK)
+            return self._overview(cid, f"{a.name} is still busy. " if why == "busy" else "", back=True)
 
     def _leg_run(self, cid: str, call: Call, a: Agent,
                  wish: _Wish | None = None) -> Command | _Wish | str:
