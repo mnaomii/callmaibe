@@ -4,7 +4,7 @@
 
 callmaibe lets a coding agent (Claude Code or any other MCP client) phone you over a real SIP call. When it finishes a long task or needs a decision, your phone rings, the agent tells you what it did and asks what it needs to know, and you answer out loud. What you say goes back to the agent as text, so it can act on it.
 
-You can also call in: phone the agent's address, type a PIN, hear what each running agent session is doing and leave one of them a message.
+You can also call in: phone the agent's address, type a PIN, hear what each running agent session is doing, talk to one live or leave it a message.
 
 Calls only happen while you have switched them on, and speech recognition and the voice run on your own computer.
 
@@ -28,7 +28,7 @@ Agent: Great. I'll start now and write the result in the terminal. Bye.
   <img src="docs/img/how-it-works.svg" width="820" alt="Your agent talks to callmaibe through MCP. The callmaibe daemon places a SIP call over TLS through a SIP provider to the Linphone app on your phone. Your words go back to the agent as text.">
 </p>
 
-- The agent gets four MCP tools: `call_start`, `call_say`, `call_end` and `call_status`. None of them takes a phone number.
+- The agent gets five MCP tools: `call_start`, `call_say`, `call_end`, `call_status` and `call_pickup` (answering when you call in). None of them takes a phone number.
 - A separate daemon holds the SIP registration, the single phone line and the loaded speech models. The MCP server starts it for you.
 - Speech is local by default: Kokoro speaks, faster-whisper listens, and a voice activity detector hears when you have finished talking.
 - The daemon decides whether a call is allowed, not the agent. You switch calling on per chat session with `/call on`.
@@ -73,7 +73,7 @@ No SIP account yet? Try the conversation on your laptop's mic and speaker with `
 | **Listening while it works** | What you say while the agent is busy reaches it before its next message. "Can you hear me?" on its own gets an answer right away. |
 | **Interrupting** | Talk over the agent to cut it off (barge-in). |
 | **You decide when** | A per-session switch, a global kill switch, snooze, and weekly quiet hours. Declining a call snoozes calling (30 minutes by default). |
-| **Calling in** | Call the agent's address, type a PIN, hear what each agent is doing, and leave messages. |
+| **Calling in** | Call the agent's address, type a PIN, hear what each agent is doing, talk to one live (Claude Code) or leave messages. |
 | **Claude Code plugin** | The `/call` command and a skill that teaches the agent when and how to phone. |
 | **Other MCP clients** | The wizard sets up Codex CLI, Claude Desktop, Cursor and Gemini CLI. Anything else works with a manual config. |
 | **Private by default** | Local speech, local transcripts, no audio stored. |
@@ -299,11 +299,12 @@ Claude Code gives hooks a session id but gives MCP servers none. So callmaibe id
 - `claude --resume` and `claude --continue` start a new process, so calling is off again. Type `/call on` again.
 - Two Claude Code windows are two sessions, each with its own switch.
 - Process ids can be reused after a reboot. "On" entries older than 7 days are pruned, and the global switch and quiet hours still apply.
+- **Antigravity CLI** (which replaced Gemini CLI) is not set up by the wizard. Add the server by hand, `agy mcp add --env CALLMAIBE_SESSION=antigravity callmaibe <path to callmaibe> mcp`, then run `callmaibe session on --session antigravity`. It asks permission once for each MCP tool, so the first call is a little slow. Calling in to Antigravity sessions isn't supported yet (no hooks).
 - Set `CALLMAIBE_SESSION=name` to override the key, for a client that is not Claude Code or to share one switch across processes. `callmaibe status` prints the current session key.
 
 ## Calling in
 
-Phone the agent's SIP address to hear what your agent sessions are doing, and leave one of them a message. It works with Claude Code, Codex CLI and Gemini CLI, and it is off until you turn it on. This part is new (a preview).
+Phone the agent's SIP address to hear what your agent sessions are doing, talk to one live, or leave it a message. Messages work with Claude Code, Codex CLI and Gemini CLI. Talking live works with Claude Code only. Calling in is off until you turn it on. This part is new (a preview).
 
 <p align="center">
   <img src="docs/img/calling-in.svg" width="820" alt="Calling in: call the agent's address from the Linphone app, type your PIN and hash, hear the briefing, then say a number or leave a message. Claude Code gets messages within seconds; Codex CLI and Gemini CLI at the end of the agent's turn or with your next prompt.">
@@ -320,8 +321,20 @@ On the call you can say:
 |---|---|
 | a number, like "two" | Details about that agent. |
 | "message for two: run the tests again" | Leaves that agent a message. |
-| "repeat" | The list again. |
+| "repeat" or "list" | The full briefing again. |
 | "bye" | Hangs up. |
+
+You can also press an agent's number instead of saying it, and you can interrupt the list at any point, by key or by speaking over it.
+
+**Talking live.** Say or key a number, and if that Claude Code session can be reached, the phone puts you through and the agent picks up with `call_pickup`. A busy agent is rung when its turn ends, and if it doesn't pick up within 60 seconds you're offered a message instead. Then you talk as on a call the agent made. To get back to reception without the PIN:
+
+- Say something like "take me back", "reception" or "another agent", or "switch to three" to go straight to another agent.
+- Press `*`. It works at any time and cuts off whatever is playing.
+- The agent can hand you back by calling `call_end`.
+
+Back at reception you hear a short line. Say "list" for the whole briefing. If another agent wants to talk while you're on a call, the phone says "Thesis wants to talk to you. Say switch, or later."
+
+Claude Code asks before a new MCP tool runs, so allow `call_pickup`, `call_say` and `call_end` once. Until then the agent waits on that prompt and never picks up.
 
 **When the message arrives.** Claude Code sessions get it within seconds, even when they are idle, because the hooks include a listener that wakes the session. Codex CLI and Gemini CLI get it when the agent finishes what it's doing, or with your next prompt there. The phone tells you which applies.
 
@@ -419,12 +432,12 @@ On Windows with the WSL daemon, both sides use the same Windows folder (the daem
 
 ## Project status and roadmap
 
-- **Verified on real calls** (the Linphone app, daemon in WSL2): SIP over TLS with SRTP audio, push wake-up with the app closed, Wi-Fi and mobile data with audio relayed by sip.linphone.org on free accounts, multi-turn conversation with barge-in. Calling in from the Linphone app: the PIN, the briefing with real Claude Code sessions, leaving a message, and that message waking an idle Claude Code session within seconds.
-- **Built and unit-tested** with mocks, in CI on Linux, Windows and macOS: policy (switches, snooze, quiet hours), the daemon API, the conversation engine against a fake telephony backend, the local mic and speaker backend, the speech pipeline, the CLI, the `/call` hook and the setup wizard. The pjsua2 backend is also tested with local loopback calls on Linux. Calling in is also tested on the fake line and with a robot caller over the real SIP stack.
+- **Verified on real calls** (the Linphone app, daemon in WSL2): SIP over TLS with SRTP audio, push wake-up with the app closed, Wi-Fi and mobile data with audio relayed by sip.linphone.org on free accounts, multi-turn conversation with barge-in. Calling in from the Linphone app: the PIN, the briefing with real Claude Code sessions, leaving a message, that message waking an idle Claude Code session within seconds, and live talk with a Claude Code session (talking, `*`, "take me back", the agent handing you back, a message, bye).
+- **Built and unit-tested** with mocks, in CI on Linux, Windows and macOS: policy (switches, snooze, quiet hours), the daemon API, the conversation engine against a fake telephony backend, the local mic and speaker backend, the speech pipeline, the CLI, the `/call` hook and the setup wizard. The pjsua2 backend is also tested with local loopback calls on Linux. Calling in is also tested on the fake line and with a robot caller over the real SIP stack. Interrupting the briefing (keypad numbers, quicker barge-in) and call waiting have only been tested that way, not on a real call.
 - **Not tested:** the SIP library's macOS build. The installers have only been dry-run (`install.ps1 -DryRun`, `bash -n` on `install.sh`).
 - **Known limits:** the Linux build of the SIP library comes with an old OpenSSL (1.0.2, no longer updated) and without the Opus audio codec, and real calls need Python 3.12.
 
-**Coming next:** talking to an agent live when you call in, instead of only leaving it a message.
+**Not built yet:** calling in to Antigravity CLI sessions, and the case where an agent dials you at the moment you call in (your call gets a busy signal).
 
 Later: smoother interrupting, a voice that starts speaking at the first sentence, installing by name from PyPI, our own builds of the SIP library (with OpenSSL 3 and Opus), PSTN through a SIP trunk, SIP MESSAGE commands, and more agents. See [docs/PLAN.md](docs/PLAN.md).
 
