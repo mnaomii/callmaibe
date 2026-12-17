@@ -11,6 +11,7 @@ State survives a daemon restart in <home>/agents.json.
 import json
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
@@ -25,6 +26,7 @@ log = logging.getLogger(__name__)
 TTL_S = 24 * 3600            # a session with no events for this long is gone
 MAX_SESSIONS = 50
 MAX_TEXT = 400               # stored prompt / question / last-message length
+INJECTED = re.compile(r"<[a-z][\w-]*>")   # harness text as the prompt, e.g. <task-notification>
 
 WORKING, NEEDS_YOU, DONE, READY = "working", "needs_you", "done", "ready"
 DELIVER_AT = ("prompt", "stop")  # hook events whose text the agent takes as the user's
@@ -135,7 +137,9 @@ class Registry:
             case "prompt":
                 if ev.prompt.lower().startswith(("/call", "/callmaibe:call")):
                     return                       # our own switch, handled by the /call hook
-                a.prompt, a.need, a.last = _clip(ev.prompt), "", ""
+                if not INJECTED.match(ev.prompt):    # not the user's words: keep the topic
+                    a.prompt = _clip(ev.prompt)
+                a.need, a.last = "", ""
                 self._set(a, WORKING, now)
             case "tool" | "ask" if not ev.needs_you:
                 a.need = ""

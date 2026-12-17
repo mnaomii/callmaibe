@@ -123,7 +123,7 @@ def test_hook_command_forwards_and_prints_the_reply(daemon, monkeypatch, capsys)
     reg.leave(1, "check the logs")
     raw = json.dumps(payload("codex", "Stop")).encode()
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw)))
-    assert cli.cmd_hook_harness(cfg, Policy(cfg.policy), "codex") == 0
+    assert cli.cmd_hook_harness(cfg, "codex") == 0
     out = json.loads(capsys.readouterr().out)
     assert "check the logs" in json.dumps(out)
 
@@ -134,7 +134,19 @@ def test_hook_command_is_silent_when_the_daemon_is_down(tmp_path, monkeypatch, c
     cfg.daemon.port = 9                                  # nothing listens there
     raw = json.dumps(payload("claude", "PostToolUse")).encode()
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw)))
-    assert cli.cmd_hook_harness(cfg, Policy(cfg.policy), "claude") == 0
+    assert cli.cmd_hook_harness(cfg, "claude") == 0
     assert capsys.readouterr().out == ""
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"not json")))
-    assert cli.cmd_hook_harness(cfg, Policy(cfg.policy), "claude") == 0
+    assert cli.cmd_hook_harness(cfg, "claude") == 0
+
+
+def test_session_start_starts_a_missing_daemon(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALLMAIBE_HOME", str(tmp_path))
+    cfg = Config()
+    cfg.daemon.port = 9
+    spawned = []
+    monkeypatch.setattr(cli.DaemonClient, "spawn", lambda self: spawned.append(1))
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(
+        json.dumps(payload("claude", "SessionStart")).encode())))
+    assert cli.cmd_hook_harness(cfg, "claude") == 0
+    assert spawned == [1]

@@ -149,3 +149,12 @@ def test_real_payloads(reg, harness, name, state):
     assert a.state == state
     if state == NEEDS_YOU:
         assert a.need or harness == "codex"      # Codex may send no description
+
+
+def test_harness_injected_prompt_is_not_the_topic(reg):
+    reg.on_event(ev("prompt", prompt="Fix the chart"), "Claude Code")
+    reg.on_event(ev("stop"), "Claude Code")
+    reg.on_event(ev("prompt", prompt="<task-notification> <task-id>b1z10j4so</task-id>"),
+                 "Claude Code")
+    a = reg.snapshot()[0]
+    assert (a.prompt, a.state) == ("Fix the chart", WORKING)

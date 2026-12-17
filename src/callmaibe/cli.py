@@ -91,7 +91,7 @@ def cmd_hook(policy: Policy) -> int:
     return 0
 
 
-def cmd_hook_harness(cfg: config.Config, policy: Policy, harness: str) -> int:
+def cmd_hook_harness(cfg: config.Config, harness: str) -> int:
     """A harness hook: pass the payload to the daemon and print its reply. Never fails the
     harness: a missing daemon or a bad payload just means no reply."""
     import urllib.request
@@ -108,8 +108,8 @@ def cmd_hook_harness(cfg: config.Config, policy: Policy, harness: str) -> int:
     if ev is None:
         return 0
     client = DaemonClient(cfg)
-    if ev.kind == "start" and policy.inbound_on() and not client.is_up():
-        client.spawn()                           # so the phone can reach this session later
+    if ev.kind == "start" and not client.is_up():
+        client.spawn()       # every session starts here: no daemon means failing HTTP hooks
         return 0
     headers = {"Content-Type": "application/json"}
     try:
@@ -383,7 +383,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(session_action(policy, args.action, args.session or session_key()))
             case "hook":
                 if args.harness:
-                    return cmd_hook_harness(cfg, policy, args.harness)
+                    return cmd_hook_harness(cfg, args.harness)
                 return cmd_hook(policy)
             case "inbound":
                 return cmd_inbound(cfg, policy, args.action)
