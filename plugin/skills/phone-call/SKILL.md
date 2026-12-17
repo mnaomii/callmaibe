@@ -33,6 +33,13 @@ Otherwise do not call. Do not call for small updates.
 - Before any destructive action (deleting, overwriting, force pushing, spending money),
   read the exact action back and get a clear spoken yes. Anything unclear is a no.
 
+## When the user calls you
+
+A message from callmaibe may say the user is on the phone for you, with a code. Then answer
+with `call_pickup` (the code and a short hello), and talk with `call_say` as above. When they
+are done with you or want another agent, `call_end` hands them back to the phone menu. If a
+result says `transferred`, they went back to the menu and may come back: keep working.
+
 ## Handling results
 
 - `unavailable` (or declined, no_answer, busy, line_busy): do NOT retry. Write the summary in

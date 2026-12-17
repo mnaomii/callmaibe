@@ -1,5 +1,6 @@
 """The call-in menu, end to end on the fake line: PIN, briefing, messages, refusals."""
 
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -260,3 +261,150 @@ def test_briefing_and_detail_words(tmp_path):
     assert detail(a, 1300.0) == ("One, api, Claude Code. It's been working since 5 minutes ago, "
                                  "on: Add tests. It hasn't read your message yet.")
     assert briefing([], 0) == "No agents are running right now."
+
+
+# ---------------------------------------------------------------- live talk
+class Agent:
+    """Plays a Claude Code session: its listener hears the doorbell, then it picks up."""
+
+    def __init__(self, w, key="claude:a", session="mcp-a"):
+        self.w, self.key, self.session, self.got, self.cid = w, key, session, [], ""
+        threading.Thread(target=lambda: self.got.append(w.reg.listen(key, timeout=30)),
+                         daemon=True).start()
+        assert until(lambda: w.reg.listening(key))
+
+    def code(self) -> str:
+        assert until(lambda: self.got), "never rang"
+        assert "call_pickup" in self.got[0]
+        return re.search(r"code (\w+)", self.got[0])[1]
+
+    def background(self, fn, *args, **kw) -> list:
+        out = []
+        threading.Thread(target=lambda: out.append(fn(*args, **kw)), daemon=True).start()
+        return out
+
+    def pickup(self, message="Hi, it's api.") -> list:
+        return self.background(self.w.lobby.pickup, self.code(), self.session, message)
+
+    def say(self, message, **kw) -> list:
+        return self.background(self.w.lobby.turn, self.cid, self.session, message, **kw)
+
+
+def connected(w, reply="Go back to the previous version."):
+    """PIN, pick one, the agent picks up, the caller answers it."""
+    agents(w.reg)
+    ag = Agent(w)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "One.")
+    res = ag.pickup()
+    me.after(4, reply)
+    assert until(lambda: res)
+    assert res[0]["status"] == "in_call" and res[0]["user_said"] == reply
+    ag.cid = res[0]["call_id"]
+    return ag, call, me
+
+
+def test_live_talk_then_back_to_reception_by_voice(world):
+    w = world
+    ag, call, me = connected(w)
+    assert w.tts.texts[2:4] == ["Putting you through to api.", "Hi, it's api."]
+    r = ag.say("Okay, reverting. Anything else?")
+    me.after(5, "Back to reception, please.")
+    assert until(lambda: r) and r[0]["status"] == "transferred"
+    me.after(6, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[5].startswith("You're back at reception. Two agents are running.")
+    assert until(lambda: w.mgr.active() is None)
+    assert w.lobby.turn(ag.cid, ag.session, "Still there?")["status"] == "ended"
+    assert w.lobby.turn(ag.cid, "someone-else", "hi") is None
+
+
+def test_star_while_the_agent_works_and_while_it_talks(world):
+    w = world
+    ag, call, me = connected(w)
+    call.press("*")                                   # the agent is busy: no turn running
+    assert until(lambda: len(w.tts.texts) >= 5)
+    assert w.tts.texts[4].startswith("You're back at reception.")
+    assert w.lobby.turn(ag.cid, ag.session, "Done.")["status"] == "transferred"
+    me.after(5, "One.")                               # again, no PIN
+    ag2 = Agent(w)
+    res = ag2.pickup("Back again.")
+    me.after(7, "Hello.")
+    assert until(lambda: res) and res[0]["status"] == "in_call"
+    ag2.cid = res[0]["call_id"]
+    r = ag2.say("This is a long update. " * 40)
+    assert until(lambda: len(w.tts.texts) >= 8)
+    call.press("*")                                   # mid-sentence
+    assert until(lambda: r, timeout=5) and r[0]["status"] == "transferred"
+    assert until(lambda: len(w.tts.texts) >= 9)
+    assert w.tts.texts[8].startswith("You're back at reception.")
+    call.remote_hangup()
+
+
+def test_the_agent_hands_the_caller_back(world):
+    w = world
+    ag, call, me = connected(w)
+    r = ag.say("Okay, I'll do that. Talk later.", ending=True)
+    assert until(lambda: r) and r[0]["status"] == "ended" and "phone menu" in r[0]["reason"]
+    me.after(6, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[5].startswith("You're back at reception.")
+
+
+def test_no_pickup_offers_a_message_and_a_late_pickup_is_told(world, monkeypatch):
+    from callmaibe import lobby as lobby_mod
+
+    monkeypatch.setattr(lobby_mod, "PICKUP_S", 0.3)
+    w = world
+    agents(w.reg)
+    ag = Agent(w)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "One.")
+    code = ag.code()
+    me.after(4, "Yes.")
+    me.after(5, "Call me when the tests pass.")
+    me.after(6, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[3].startswith("api didn't pick up.")
+    assert w.lobby.pickup(code, "mcp-a", "Hi.")["status"] == "transferred"
+    assert w.lobby.pickup("nope", "mcp-a", "Hi.")["status"] == "not_found"
+    assert [m["text"] for m in w.reg.snapshot()[1].inbox] == ["Call me when the tests pass."]
+
+
+def test_quiet_agent_keeps_the_line_then_hands_back(world, monkeypatch):
+    from callmaibe import lobby as lobby_mod
+
+    monkeypatch.setattr(lobby_mod, "BUSY_S", 1.0)
+    w = world
+    ag, call, _me = connected(w)
+    w.cfg.conversation.idle_hangup_s = 0.2            # the outbound idle hang-up must not fire
+    assert until(lambda: len(w.tts.texts) >= 5, timeout=5)
+    assert call.state is CallState.ACTIVE
+    assert w.tts.texts[4].startswith("api is still busy. You're back at reception.")
+    assert w.lobby.turn(ag.cid, ag.session, "Done.")["status"] == "transferred"
+    call.remote_hangup()
+
+
+def test_switch_to_another_agent_by_voice(world):
+    w = world
+    _ag, call, _me = connected(w)
+    with call._cv:                                    # said while the agent works
+        w.stt.replies.append("Switch to two.")
+        call._incoming += speech(0.4)
+    assert until(lambda: len(w.tts.texts) >= 5)
+    assert w.tts.texts[4] == "thesis can't come to the phone right now. Want to leave it a message?"
+    call.remote_hangup()
+
+
+def test_hang_up_while_talking(world):
+    w = world
+    ag, call, me = connected(w)
+    r = ag.say("Shall I go on?")
+    me.after(5)
+    call.remote_hangup()
+    assert until(lambda: r) and r[0]["status"] == "ended_by_user"
+    assert until(lambda: w.mgr.active() is None)

@@ -38,6 +38,21 @@ class FakeManager:
         pass
 
 
+class FakeLobby:
+    """Owns call "in1" for session "picked"."""
+
+    def ready(self):
+        return False, "fake"
+
+    def pickup(self, code, session, message):
+        return {"status": "in_call", "call_id": "in1", "picked": [code, session, message]}
+
+    def turn(self, call_id, session, message, expect_reply=True, ending=False):
+        if (call_id, session) != ("in1", "picked"):
+            return None
+        return {"status": "ended" if ending else "in_call", "said": message}
+
+
 @pytest.fixture
 def env(tmp_path, monkeypatch):
     monkeypatch.setenv("CALLMAIBE_HOME", str(tmp_path))
@@ -45,7 +60,8 @@ def env(tmp_path, monkeypatch):
     cfg = Config()
     policy = Policy(cfg.policy)
     mgr = FakeManager()
-    server = make_server(cfg, mgr, policy, "127.0.0.1", 0)
+    lobby = FakeLobby()
+    server = make_server(cfg, mgr, policy, "127.0.0.1", 0, lobby=lobby)
     t = threading.Thread(target=server.serve_forever, daemon=True)
     t.start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
@@ -162,3 +178,16 @@ def test_bad_request(env):
 def test_shutdown(env):
     call, _, _ = env
     assert call("POST", "/shutdown", {})[1] == {"ok": True}
+
+
+def test_pickup_and_its_turns_go_to_the_lobby(env):
+    call, mgr, _ = env
+    _, body = call("POST", "/call/pickup", {"session": "picked", "code": "c0de", "message": "Hi"})
+    assert body["picked"] == ["c0de", "picked", "Hi"]
+    _, body = call("POST", "/call/say", {"session": "picked", "call_id": "in1", "message": "Yes"})
+    assert body == {"status": "in_call", "said": "Yes"}
+    _, body = call("POST", "/call/end", {"session": "picked", "call_id": "in1"})
+    assert body["status"] == "ended"
+    _, body = call("POST", "/call/say", {"session": "other", "call_id": "in1", "message": "x"})
+    assert body["status"] == "not_found"
+    assert mgr.calls == []

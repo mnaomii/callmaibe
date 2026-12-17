@@ -59,6 +59,10 @@ class DaemonClient:
         return self._req("POST", "/call/end",
                          {"session": session, "call_id": call_id, "message": message}, timeout=None)
 
+    def pickup(self, session: str, code: str, message: str) -> dict:
+        return self._req("POST", "/call/pickup",
+                         {"session": session, "code": code, "message": message}, timeout=None)
+
     def shutdown(self) -> dict:
         return self._req("POST", "/shutdown", {})
 
