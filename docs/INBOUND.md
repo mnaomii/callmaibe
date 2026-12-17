@@ -326,7 +326,8 @@ Real call (2026-11-02, `scripts/spike_inbound.py`, the Linphone app on mobile, L
 - **Codec**: the app offers opus, speex/16000, speex/8000, PCMU, PCMA and G.729, but not
   G.722. So the call ran on PCMU at 8 kHz. The wheel has speex/16000, so listing it after
   G.722 in `media.codecs` would give wideband audio, and better speech-to-text, for this app.
-  This is not done yet: it changes outbound calls too.
+  Done (2026-12-17): `speex/16000` is now in the default `media.codecs`, after G.722. It
+  applies to outbound calls too.
 
 ### M1 results (2026-11-02)
 

@@ -22,7 +22,7 @@ uri = ""                       # YOU: "sip:me@sip.linphone.org". The only addres
 backend = "pjsua2"             # pjsua2 (real SIP) | local (mic/speaker) | fake (tests)
 encryption = "srtp"            # srtp | none ("none" only for debugging; Linphone rejects it with 488)
 ice = true
-codecs = ["G722/16000", "PCMU/8000", "PCMA/8000"]
+codecs = ["G722/16000", "speex/16000", "PCMU/8000", "PCMA/8000"]
 
 [tts]
 engine = "kokoro"

@@ -47,7 +47,7 @@ class MediaCfg:
     backend: str = "pjsua2"                         # pjsua2 | local | fake
     encryption: str = "srtp"                        # srtp | none
     ice: bool = True
-    codecs: list[str] = field(default_factory=lambda: ["G722/16000", "PCMU/8000", "PCMA/8000"])
+    codecs: list[str] = field(default_factory=lambda: ["G722/16000", "speex/16000", "PCMU/8000", "PCMA/8000"])
 
 
 @dataclass
