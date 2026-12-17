@@ -636,3 +636,19 @@ def test_same_names_say_their_topic(tmp_path):
     assert "Three, callmaibe, is idle." in text
     reg.on_event(Event("claude", "start", "d", cwd="/w/api"), "Claude Code")
     assert "Four, api, is idle." in briefing(reg.snapshot(), 1000.0)
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_transcript_logging_is_opt_in(world, caplog, on):
+    w = world
+    assert not Config().conversation.log_transcripts            # off unless asked for
+    w.cfg.conversation.log_transcripts = on
+    agents(w.reg)
+    caplog.set_level("INFO", logger="callmaibe")
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert ("You: Bye." in caplog.text) is on
+    assert ("menu: 'Bye.' -> Command(kind='bye'" in caplog.text) is on

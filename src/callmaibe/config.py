@@ -86,6 +86,7 @@ class ConversationCfg:
     first_turn_grace_s: float = 2.5                 # no barge-in this long into the opening message
     vad_aggressiveness: int = 3                     # webrtcvad 0-3; higher rejects more noise
     debug_audio: bool = False                       # save incoming call audio to <home>/logs/audio/
+    log_transcripts: bool = False                   # debugging: log what is said and heard on calls
 
 
 @dataclass

@@ -53,6 +53,7 @@ barge_in_min_ms = 700          # sustained speech needed to interrupt (short noi
 first_turn_grace_s = 2.5       # no interrupting the opening message ("hello?" at pickup)
 vad_aggressiveness = 3         # 0-3; higher rejects more line noise
 debug_audio = false            # save incoming audio to <home>/logs/audio/<call_id>-in.wav
+log_transcripts = false        # for debugging: log each line said and heard, and how the phone menu read it
 
 [policy]
 enabled = true                 # global kill switch default; sessions still need /call on
@@ -74,3 +75,5 @@ runner = "auto"                # auto | native | wsl (wsl only matters on Window
 wsl_distro = ""                # empty = WSL default distro
 wsl_python = "~/.venvs/callmaibe/bin/python"
 ```
+
+`conversation.log_transcripts` is for debugging calls: with it on, the daemon writes each line said and heard (what speech-to-text made of your words) to `<home>/logs/daemon.log`, plus how the phone menu read it (`menu: 'Talk to two.' -> Command(kind='pick', number=2, text='')`). That puts your words in the log, so it is off by default; turn it off again when you are done.
