@@ -3,7 +3,14 @@
 The lobby is daemon code, no LLM: it drives the call through CallManager like an agent
 would (say/end), so barge-in and "can you hear me?" work the same. Agent sessions come
 from their hooks (agents.Registry); a message left here reaches the agent right away when
-its listener waits (Claude Code), else at its next hook event that can carry text. Talking to an agent live comes later (M2).
+its listener waits (Claude Code), else at its next hook event that can carry text.
+
+Live talk: picking an agent whose listener waits rings it (a doorbell with a one-time code,
+no content). The agent answers with call_pickup(code), then talks with call_say like on a
+call it placed; the daemon routes those turns here (pickup(), turn()). The caller comes back
+to this menu, without the PIN again, by saying "reception" or the like (voice_commands.
+escape), by pressing star, when the agent calls call_end, or when the agent never picks up
+(PICKUP_S) or stays quiet too long (BUSY_S).
 
     lobby = Lobby(tel, mgr, registry, policy, cfg)
     lobby.start()            # answers allowed callers on a background thread
@@ -12,9 +19,11 @@ its listener waits (Claude Code), else at its next hook event that can carry tex
 
 import logging
 import re
+import secrets
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from . import pin as pins
 from .agents import DONE, NEEDS_YOU, WORKING, Agent, Registry
@@ -22,7 +31,7 @@ from .config import Config
 from .policy import Policy
 from .status import Status, TurnResult
 from .telephony.base import Call, CallState, Telephony, address
-from .voice_commands import parse
+from .voice_commands import Command, escape, parse
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +39,13 @@ PIN_FIRST_KEY_S = 15.0       # waiting for the first keypad press
 PIN_NEXT_KEY_S = 5.0         # between presses
 MAX_SILENCES = 2             # unanswered questions in a row before hanging up
 PROMPT = "Say a number, or bye."
+PICKUP_S = 60.0              # waiting for the agent to pick up
+BUSY_S = 300.0               # the agent silent between turns this long: back to the menu
+DOORBELL = ("The user is on the phone right now and wants to talk with you. Pick up with the "
+            "call_pickup tool, code {code}, with a short hello as its message. Then talk with "
+            "call_say; call_end hands them back to the phone menu.")
+LEFT = "The user went back to the phone menu and may come back. Keep working."
+BACK = "You're back at reception. "
 _ENDED = {Status.ENDED, Status.ENDED_BY_USER, Status.ERROR, Status.NOT_FOUND}
 _CANCEL = {"cancel", "back", "go back", "never mind", "nevermind", "no", "nothing", "undo",
            "take it back", "delete it", "forget it"}
@@ -122,6 +138,28 @@ def briefing(agents: list[Agent], now: float) -> str:
     return " ".join([count, *(line(a, now) for a in agents)])
 
 
+@dataclass
+class _Leg:
+    """The caller put through to one agent."""
+    agent: Agent
+    cid: str
+    code: str
+    session: str = ""                # the agent's MCP session, once it picked up
+    busy: bool = False               # one of its turns is running
+    since: float = field(default_factory=time.monotonic)   # when its last turn ended
+    why: Command | str = ""          # what ended it
+    done: threading.Event = field(default_factory=threading.Event)
+
+    def end(self, why: Command | str) -> None:
+        if not self.done.is_set():
+            self.why = why
+            self.done.set()
+
+
+def _result(status: Status, cid: str = "", reason: str = "") -> dict:
+    return TurnResult(status, call_id=cid, reason=reason).to_dict()
+
+
 class Lobby:
     def __init__(self, tel: Telephony, mgr, registry: Registry, policy: Policy, cfg: Config,
                  *, clock: Callable[[], float] = time.time):
@@ -129,6 +167,9 @@ class Lobby:
         self._clock = clock
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._lock = threading.Lock()
+        self._leg: _Leg | None = None
+        self._old: set[str] = set()      # codes and "call-id session"s of legs that ended
 
     # ------------------------------------------------------------------ who may call
     def allowed(self) -> set[str]:
@@ -191,7 +232,7 @@ class Lobby:
             pin = self._cfg.inbound.require_pin
             if pin and not self._pin(cid, call):
                 return
-            self._menu(cid, "" if pin else "Hi. ")
+            self._menu(cid, call, "" if pin else "Hi. ")
         except _Gone:
             pass
         except Exception:
@@ -249,17 +290,24 @@ class Lobby:
             wait = PIN_NEXT_KEY_S
         return digits or None
 
-    def _menu(self, cid: str, greet: str = "") -> None:
+    def _wakeable(self, a: Agent) -> bool:
+        return a.state != NEEDS_YOU and self._reg.listening(a.key)
+
+    def _overview(self, cid: str, greet: str = "") -> tuple[str, Agent | None]:
+        """The briefing to say, and the agent it is about when there is only one."""
         agents = self._reg.snapshot()
         now = self._clock()
         if not agents:
             self._bye(cid, greet + "No agents are running right now. Bye.")
         if len(agents) == 1:
-            target: Agent | None = agents[0]
-            text = f"{greet}One agent is running. {detail(agents[0], now)} "                    "Want to leave it a message?"
-        else:
-            target = None
-            text = greet + briefing(agents, now) + " " + PROMPT
+            a = agents[0]
+            ask = "Want to talk to it?" if self._wakeable(a) else "Want to leave it a message?"
+            return f"{greet}One agent is running. {detail(a, now)} {ask}", a
+        return greet + briefing(agents, now) + " " + PROMPT, None
+
+    def _menu(self, cid: str, call: Call, greet: str = "") -> None:
+        text, target = self._overview(cid, greet)
+        talk = target is not None and self._wakeable(target)    # "yes" means talk, not message
         silences = 0
         while True:
             r = self._say(cid, text)
@@ -269,7 +317,7 @@ class Lobby:
                 if silences >= MAX_SILENCES:
                     self._bye(cid)
                 text = "Still there? Say a number, or bye." if target is None else \
-                    "Still there? Say yes to leave a message, or bye."
+                    "Still there? Say yes, or bye."
                 continue
             silences = 0
             agents = self._reg.snapshot()
@@ -280,12 +328,16 @@ class Lobby:
                 case "bye" | "no":
                     self._bye(cid)
                 case "repeat":
-                    target = None
-                    text = briefing(agents, now) + " " + PROMPT
+                    text, target = self._overview(cid)
+                    talk = target is not None and self._wakeable(target)
                 case "pick":
                     a = by_number.get(cmd.number or 0)
+                    talk = False
                     if a is None:
+                        target = None
                         text = f"There's no number {say_number(cmd.number or 0)}. {PROMPT}"
+                    elif self._wakeable(a):
+                        text, target = self._connect(cid, call, a)
                     else:
                         target = a
                         text = detail(a, now) + " Want to leave it a message?"
@@ -296,6 +348,9 @@ class Lobby:
                     else:
                         text = self._message(cid, a, cmd.text)
                         target = None
+                case "yes" if target is not None and talk:
+                    text, target = self._connect(cid, call, target)
+                    talk = False
                 case "yes" if target is not None:
                     text = self._message(cid, target, "")
                     target = None
@@ -304,6 +359,127 @@ class Lobby:
                     target = None
                 case _:
                     text = "Sorry, I didn't get that. Say a number, or bye."
+
+    # ------------------------------------------------------------------ live talk
+    def _connect(self, cid: str, call: Call, a: Agent) -> tuple[str, Agent | None]:
+        """Put the caller through to `a` until they come back. Returns what to say next and
+        the agent it is about (for a message), like _overview()."""
+        while True:
+            why = self._leg_run(cid, call, a)
+            if why == "unreachable":
+                return f"{a.name} can't come to the phone right now. Want to leave it a message?", a
+            if why == "no pickup":
+                return (f"{a.name} didn't pick up. It may be busy, or waiting for you in the "
+                        "terminal. Want to leave it a message?"), a
+            if isinstance(why, Command) and why.kind == "pick":
+                nxt = next((x for x in self._reg.snapshot() if x.number == why.number), None)
+                if nxt is not None and self._wakeable(nxt):
+                    a = nxt
+                    continue
+                if nxt is not None:
+                    return (f"{nxt.name} can't come to the phone right now. "
+                            "Want to leave it a message?"), nxt
+                return f"{BACK}There's no number {say_number(why.number or 0)}. {PROMPT}", None
+            return self._overview(cid, (f"{a.name} is still busy. " if why == "busy" else "") + BACK)
+
+    def _leg_run(self, cid: str, call: Call, a: Agent) -> Command | str:
+        """Ring `a` and wait while the caller talks with it; returns why it ended."""
+        leg = _Leg(a, cid, secrets.token_hex(3))
+        self._say(cid, f"Putting you through to {a.name}.", reply=False)
+        while call.read_dtmf(0) is not None:            # keys pressed in the menu don't count
+            pass
+        with self._lock:
+            self._leg = leg
+        try:
+            self._mgr.live(cid, lambda text: self._heard(leg, text), cue_only=True)
+            if not self._reg.ring(a.key, DOORBELL.format(code=leg.code)):
+                leg.end("unreachable")
+            log.info("call %s: ringing session %s", cid, a.number)
+            start = time.monotonic()
+            while not leg.done.is_set():
+                if call.read_dtmf(0.2) == "*":
+                    leg.end("star")
+                if call.state is CallState.ENDED:
+                    leg.end("gone")
+                quiet = time.monotonic() - (leg.since if leg.session else start)
+                if not leg.session and quiet > PICKUP_S:
+                    leg.end("no pickup")
+                elif leg.session and not leg.busy and quiet > BUSY_S:
+                    leg.end("busy")
+        finally:
+            with self._lock:
+                self._leg = None
+                self._old.add(leg.code)
+            self._mgr.cut(cid)                           # a turn still running ends now
+        log.info("call %s: back from session %s (%s)", cid, a.number, leg.why)
+        if leg.why == "gone":
+            raise _Gone
+        self._mgr.live(cid, None)
+        return leg.why
+
+    def _heard(self, leg: _Leg, text: str) -> None:
+        """The caller spoke while the agent works: maybe they want to leave."""
+        if cmd := escape(text, [(a.number, a.name) for a in self._reg.snapshot()]):
+            leg.end(cmd)
+
+    def pickup(self, code: str, session: str, message: str) -> dict:
+        """call_pickup: the rung agent takes the caller and says `message`."""
+        with self._lock:
+            leg = self._leg
+            if leg is None or leg.code != code or leg.done.is_set() or leg.session:
+                if code in self._old:
+                    return _result(Status.TRANSFERRED, reason=LEFT)
+                return _result(Status.NOT_FOUND, reason="nobody is waiting on the phone for you "
+                               "with this code. Keep working.")
+            leg.session = session
+            self._old.add(f"{leg.cid} {session}")
+        log.info("call %s: session %s picked up", leg.cid, leg.agent.number)
+        self._mgr.live(leg.cid, lambda text: self._heard(leg, text))
+        return self._agent_turn(leg, message, True, False)
+
+    def turn(self, cid: str, session: str, message: str | None, expect_reply: bool = True,
+             ending: bool = False) -> dict | None:
+        """call_say / call_end from an agent on a call it picked up; None if it isn't one."""
+        with self._lock:
+            leg = self._leg
+            mine = (leg is not None and leg.cid == cid and leg.session == session
+                    and not leg.done.is_set())
+            seen = f"{cid} {session}" in self._old
+        if mine:
+            return self._agent_turn(leg, message, expect_reply, ending)
+        if not seen:
+            return None
+        active = self._mgr.active()
+        if active and active["call_id"] == cid:
+            return _result(Status.TRANSFERRED, cid, LEFT)
+        return _result(Status.ENDED, cid, "the call is over")
+
+    def _agent_turn(self, leg: _Leg, message: str | None, expect_reply: bool,
+                    ending: bool) -> dict:
+        r = None
+        leg.busy = True
+        try:
+            if message or not ending:
+                r = self._mgr.say(leg.cid, message or "", expect_reply=expect_reply and not ending)
+        finally:
+            leg.busy, leg.since = False, time.monotonic()
+        if r is not None and r.status in _ENDED:
+            leg.end("gone")
+            return r.to_dict()
+        if r is not None and r.user_said and (cmd := escape(
+                r.user_said, [(a.number, a.name) for a in self._reg.snapshot()])):
+            leg.end(cmd)
+        if leg.done.is_set() or (r is not None and r.status is Status.TRANSFERRED):
+            return _result(Status.TRANSFERRED, leg.cid, LEFT)
+        if r is None or (ending and not r.user_said):
+            leg.end("handback")
+            return _result(Status.ENDED, leg.cid,
+                           "the user is back at the phone menu and may come back. Keep working.")
+        if ending:
+            return TurnResult(Status.IN_CALL, user_said=r.user_said, call_id=leg.cid,
+                              reason="not handed back: they spoke over your goodbye. Answer "
+                              "what they said, then call call_end again.").to_dict()
+        return r.to_dict()
 
     def _message(self, cid: str, a: Agent, text: str) -> str:
         """Take a message for `a` (asking for it if `text` is empty); returns what to say next."""

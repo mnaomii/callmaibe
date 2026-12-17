@@ -65,6 +65,10 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
 
     def do_turn(body: dict, ending: bool) -> dict:
         call_id, session = body["call_id"], body["session"]
+        if lobby is not None and (res := lobby.turn(call_id, session, body.get("message"),
+                                                    bool(body.get("expect_reply", True)),
+                                                    ending)) is not None:
+            return res                           # a call the user made, picked up by this agent
         if not owner_ok(call_id, session):
             return _result(Status.NOT_FOUND, "no such call for this session", call_id)
         if ending:
@@ -221,6 +225,12 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
                     return self._send(200, do_turn(body, False))
                 if url.path == "/call/end":
                     return self._send(200, do_turn(body, True))
+                if url.path == "/call/pickup":
+                    if lobby is None:
+                        return self._send(200, _result(Status.NOT_FOUND, "calling in is not "
+                                                       "supported here"))
+                    return self._send(200, lobby.pickup(body["code"], body["session"],
+                                                        body["message"]))
             except (KeyError, ValueError, TypeError) as e:
                 return self._send(400, {"error": f"bad request: {e!r}"})
             except Exception as e:

@@ -1,7 +1,8 @@
 # Inbound calls: phone in to check on your agents
 
 Status: S1 and M1 built (calling in, PIN, briefing, messages), plus the Claude Code listener
-(messages arrive within seconds, idle sessions wake). Live connect is M2.
+(messages arrive within seconds, idle sessions wake). M2 live talk is built for Claude Code:
+pick an agent and talk with it, then go back to reception (see "M2 results").
 Research date: 2026-11-02. Facts marked (unverified) come from secondary sources.
 
 ## Goal
@@ -145,7 +146,7 @@ your terminal, so it is opt-in.
 | `POST /v1/sessions/{key}/events` | hook | `start`, `prompt`, `tool`, `waiting`, `stop`, `end` + title, session id |
 | `GET /v1/sessions/{key}/pending` | hook | anything to inject right now? (fast path) |
 | `GET /v1/sessions` | lobby, `callmaibe sessions` | snapshot for the briefing |
-| `POST /v1/calls/{leg}/pickup` | `call_pickup` tool | claim a waiting leg |
+| `POST /v1/calls/{leg}/pickup` | `call_pickup` tool | claim a waiting leg (built in M2 as `POST /call/pickup`) |
 
 - Anyone can write an adapter in any language: it only has to call these endpoints.
 - The bus is versioned, so adapters and daemon can upgrade independently.
@@ -337,7 +338,8 @@ Checked:
   and said bye. The message landed in session 1 ("Run the test again": Whisper dropped one
   letter).
 
-Not checked yet: a real call from the Linphone app into the lobby with real sessions.
+Real call (2026-12-17, the Linphone app, real Claude Code sessions): PIN, briefing, a message
+left, and an idle session woken within seconds by the listener all worked.
 
 Notes:
 
@@ -371,8 +373,8 @@ the daemon, and exits 2 with the message.
 
 - **Listeners pile up**: one per turn, each waiting up to its timeout. The daemon must keep
   only the newest waiter per session and answer the older ones with nothing (exit 0).
-- **Not checked yet**: what the interactive terminal shows when a session wakes, and what
-  happens while a permission dialog is open.
+- **Checked in the real call (2026-12-17)**: the interactive terminal shows the wake as
+  "Stop hook feedback". Still not checked: what happens while a permission dialog is open.
 - **This gives Claude Code tier A with documented hooks only**: messages within seconds,
   idle sessions woken, and so the M2 doorbell for idle sessions too. Codex and Gemini keep
   end-of-turn delivery until an equivalent shows up.
@@ -397,8 +399,65 @@ Built (2026-12-17):
   through callmaibe".
 - The SessionStart hook starts the daemon when it is down, so the HTTP hooks don't fail on
   every tool call.
-- **Still not checked**: what the interactive terminal shows on wake, and a message while a
-  permission dialog is open (the lobby still says "after you answer there" for that case).
+- The real call (2026-12-17) showed the wake in the terminal as "Stop hook feedback". Still
+  not checked: a message while a permission dialog is open (the lobby still says "after you
+  answer there" for that case).
+
+## M2 results: live talk (2026-12-17)
+
+```
+Phone: One agent is running. One, garden, Claude Code. It's idle. Want to talk to it?
+You:   Yes.
+Phone: Putting you through to garden.       (thinking sound until it picks up)
+Agent: Hello, I'm in the garden project. What's up?
+You:   ...
+You:   Reception.                          (or press star)
+Phone: You're back at reception. ...
+```
+
+How it works:
+
+- **Who can be put through**: a session whose listener waits (Claude Code with the listener
+  hook) and that isn't waiting for you in the terminal. Others get "Want to leave it a
+  message?", as before.
+- **Doorbell**: the lobby rings the listener with a content-free note and a one-time code:
+  "The user is on the phone right now and wants to talk with you. Pick up with the
+  call_pickup tool, code a4179a, ...". The code links the MCP server to the call, so no
+  process join is needed.
+- **`call_pickup(code, message)`** (MCP tool, `POST /call/pickup`): speaks `message`, then
+  returns the reply like `call_start`. From then on `call_say` works as on outbound calls; the
+  daemon routes those turns through the lobby (`Lobby.turn`).
+- **While waiting**: the thinking cue until it picks up; after that the cue and the usual
+  "still on it" fillers between turns. What you say meanwhile goes to the agent first, as on
+  outbound calls. The outbound idle hang-up is off on these calls.
+- **Back to reception**, without the PIN again:
+
+  | How | Notes |
+  |---|---|
+  | say "reception", "back to the menu", "another agent", "someone else", "take me back", ... | short phrases only (`voice_commands.escape`); "go back to the previous version" still reaches the agent |
+  | say "switch to three" / "talk to thesis" | straight on to that agent |
+  | press star | always; it cuts off the agent mid-sentence too |
+  | the agent calls `call_end` | on these calls it hands you back instead of hanging up |
+  | no pickup within 60 s | "It didn't pick up. It may be busy, or waiting for you in the terminal. Want to leave it a message?" |
+  | the agent silent for 5 minutes | "It is still busy. You're back at reception." |
+
+- **What the agent hears**: its next `call_say` returns `transferred` ("the user went back to
+  the phone menu and may come back. Keep working."). A late `call_pickup` gets the same.
+  After `call_end` it gets `ended` with "the user is back at the phone menu". If you hang up,
+  it gets `ended_by_user` as on outbound calls.
+- **Permissions**: Claude Code asks before a new MCP tool runs. Allow `call_pickup` (with
+  `call_say` and `call_end`) once, or the pickup waits on that prompt until the 60 s run out.
+
+Checked:
+
+- Fake-line tests (`tests/test_lobby.py`): pick and talk, back by voice, star while the agent
+  works and while it talks, `call_end` hand-back, no pickup then a message, the 5-minute
+  limit (the outbound idle hang-up doesn't fire), "switch to two", hang-up mid-talk.
+- Headless Claude Code (`claude -p`, haiku, a test daemon on the fake line, the listener and
+  the MCP server from this checkout): the idle session woke, called `call_pickup` 6 s after
+  the caller said yes, answered with `call_say`, then handed back with `call_end`.
+
+Not checked yet: a real call, and a pickup while a permission dialog is open.
 
 ## Compatibility and testing
 
@@ -443,7 +502,7 @@ The Claude-only spots to generalize:
 | S1 spike | answer an inbound SIP call, play a hello, read keypad digits. **Local part done**, see S1 results | me | **one test call** |
 | S2 spike | wake adapters: Claude inbox format, OpenCode `prompt_async`. **Deferred**: documented interfaces only | me | none |
 | M1 | hook mapping (Claude Code, Codex, Gemini) + sessions + lobby + inbound + PIN + messages. **Built**, see M1 results | subagents: hook mappings, installer and fixtures; command parser; fake telephony. Me: the rest | a test call |
-| M2 | live connect: `call_pickup`, legs, transfers, tier A adapters | me + a subagent for tests | a test call |
+| M2 | live connect: `call_pickup`, legs, back to reception. **Built for Claude Code**, see M2 results; call waiting next | me + a subagent for tests | a test call |
 | M3 | Copilot, Cursor, OpenCode, Kiro packages; `callmaibe doctor`; call waiting | subagents | none |
 | Later | operator mode, `pty` wake, SIP trunk / WebRTC backends | | decisions |
 
