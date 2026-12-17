@@ -182,6 +182,8 @@ def test_whisper_decodes_once_with_a_token_budget():
     short, long = calls
     assert short["temperature"] == 0 and short["initial_prompt"] == PROMPT
     assert 20 <= short["max_new_tokens"] < long["max_new_tokens"] <= 100
+    stt.transcribe(bytes(SAMPLE_RATE * 2), hint="One. Two.")      # a menu turn: its hint wins
+    assert calls[-1]["initial_prompt"] == "One. Two."
 
 
 def test_kokoro_stop_ends_the_sentence_being_made():

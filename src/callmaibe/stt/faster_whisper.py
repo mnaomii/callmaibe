@@ -58,21 +58,22 @@ class FasterWhisperSTT(STT):
                 )
             return self._model
 
-    def transcribe(self, pcm: bytes) -> str:
+    def transcribe(self, pcm: bytes, hint: str = "") -> str:
         if len(pcm) < _MIN_BYTES:
             return ""
+        prompt = hint or self.cfg.prompt
         seconds = min(len(pcm) / (SAMPLE_RATE * SAMPLE_WIDTH), _WINDOW_S)
         segments, _ = self._load().transcribe(
             from_internal(pcm),
             language=self.cfg.language or None,
-            initial_prompt=self.cfg.prompt or None,
+            initial_prompt=prompt or None,
             vad_filter=False,
             condition_on_previous_text=False,
             beam_size=1,
             temperature=0.0,                        # no retries: each one is another full decode
             max_new_tokens=int(6 * seconds) + 10,   # room for fast speech; a word loop stops early
         )
-        return clean((s.text for s in segments), self.cfg.prompt)
+        return clean((s.text for s in segments), prompt)
 
     def warmup(self) -> None:
         segments, _ = self._load().transcribe(np.zeros(SAMPLE_RATE, dtype=np.float32), language=self.cfg.language or None)

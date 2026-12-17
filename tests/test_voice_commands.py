@@ -97,6 +97,8 @@ CASES = [
     ("What is running?", "repeat", None, ""),
     ("list", "repeat", None, ""),
     ("the list again", "repeat", None, ""),
+    ("Lista.", "repeat", None, ""),          # Whisper on a short "List."
+    ("List up.", "repeat", None, ""),
     ("Sorry?", "repeat", None, ""),
     ("Who's there?", "repeat", None, ""),
     ("the agents", "repeat", None, ""),
