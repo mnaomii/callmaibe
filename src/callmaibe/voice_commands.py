@@ -8,17 +8,20 @@ Rules:
   request ("can you tell two that ..."), so "I read the message for two hours" is not one.
 - Every other command must match a whole short utterance (at most ``MAX_WORDS`` words). Whole
   phrases, not substrings, so "I think the second test failed" is unknown, not a pick.
+- A pick may start with a request ("can I", "I want to", "let me", "please") and a switch
+  phrase ("talk to", "put me through to", "connect me with"): "I want to talk to two".
 - Homophones ("to", "too", "for", "won", "tree", "free") only count as numbers when they are
-  the entire utterance, or the target right after a message verb ("to" and "for" never there).
+  the entire utterance, the target of a switch phrase ("talk to too"), or the target right
+  after a message verb ("to" and "for" never there).
 - Names are compared on letters and digits only, with difflib. The best score must reach
   ``NAME_THRESHOLD``; an exact match always wins; otherwise a runner-up within ``AMBIGUITY``
   of the best (and itself over the threshold) makes the name ambiguous, so no match.
 - "no thanks" is "no" (not bye); the lobby treats a top-level "no" as bye anyway.
 
 While the caller talks to an agent, only `escape()` is checked: "reception", "another agent",
-"take me back" and the like, or "switch to three" (an explicit switch word, then a target).
+"take me back" and the like, or "switch to three" (an explicit switch phrase, then a target).
 Whole short utterances only, so "go back to the previous version" and a plain "two" reach the
-agent.
+agent. The menu checks it too, so those phrases never become a message.
 """
 
 import re
@@ -26,7 +29,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
-MAX_WORDS = 6
+MAX_WORDS = 8
 NAME_THRESHOLD = 0.75
 AMBIGUITY = 0.08
 MIN_NAME_LETTERS = 3
@@ -55,15 +58,14 @@ _ASK = re.compile(
     r"(?:(?:okay|ok|so|hey|now|and|please) )*(?:(?:can|could|would|will) you(?: please)?|please"
     r"|i (?:want|wanna|need|would like)(?: you)? to|id like to|lets|let me)"
 )
-_PICK_PREFIXES = (
-    ("go", "to"),
-    ("switch", "to"),
-    ("talk", "to"),
-    ("connect", "me", "to"),
-    ("take", "me", "to"),
-    ("pick",),
-    ("select",),
-)
+# A request before a pick or switch: "can I talk to two", "I want to talk to two".
+_LEADS = (("please",), ("okay",), ("ok",), ("so",), ("no",), ("i", "want", "to"), ("i", "wanna"),
+          ("id", "like", "to"), ("i", "would", "like", "to"), ("let", "me"), ("can", "i"),
+          ("could", "i"), ("may", "i"), ("can", "you"), ("could", "you"))
+_SWITCH_PREFIXES = (("switch", "to"), ("talk", "to"), ("talk", "with"), ("speak", "to"),
+                    ("speak", "with"), ("connect", "me", "to"), ("connect", "me", "with"),
+                    ("put", "me", "through", "to"), ("take", "me", "to"))
+_PICK_PREFIXES = (*_SWITCH_PREFIXES, ("go", "to"), ("pick",), ("select",))
 _PICK_NOISE = {"the", "session", "number", "agent"}
 _PICK_SUFFIX = {"one", "please", "session", "thanks"}
 
@@ -160,12 +162,20 @@ def _message(text: str, sessions: Sequence[tuple[int, str]]) -> Command | None:
     return None
 
 
-def _pick(words: list[str], sessions: Sequence[tuple[int, str]]) -> int | None:
-    i = 1 if words[:1] == ["please"] else 0
-    for prefix in _PICK_PREFIXES:
-        if tuple(words[i : i + len(prefix)]) == prefix:
-            i += len(prefix)
-            break
+def _prefix(words: list[str], i: int, options: Sequence[tuple[str, ...]]) -> int:
+    """`i` moved past the first of `options` that `words` has at `i`."""
+    return next((i + len(p) for p in options if tuple(words[i : i + len(p)]) == p), i)
+
+
+def _pick(words: list[str], sessions: Sequence[tuple[int, str]], switch: bool = False) -> int | None:
+    """The session a pick names; with `switch`, only after a switch phrase ("talk to two")."""
+    i = 0
+    while (j := _prefix(words, i, _LEADS)) > i:
+        i = j
+    j = _prefix(words, i, _SWITCH_PREFIXES if switch else _PICK_PREFIXES)
+    if switch and j == i:
+        return None
+    named, i = j > i, j
     while i < len(words) and words[i] in _PICK_NOISE:
         i += 1
     rest = words[i:]
@@ -174,14 +184,14 @@ def _pick(words: list[str], sessions: Sequence[tuple[int, str]]) -> int | None:
     if not rest:
         return None
     if len(rest) == 1:
-        number = _number(rest[0], homophones=words == rest)
+        number = _number(rest[0], homophones=named or words == rest)
         if number is not None:
             return number
     return _match_name("".join(rest), sessions)
 
 
 _BACK = re.compile(
-    r"(?:(?:okay|ok|um|uh|so|hey|actually|now|please|can you|could you|can i|could i"
+    r"(?:(?:okay|ok|um|uh|so|hey|actually|now|no|please|can you|could you|can i|could i"
     r"|i want to|i wanna|id like to|let me|lets) )*"
     r"(?:(?:(?:go|take me|bring me|put me|get me) )?back(?: to)?(?: the)?"
     r" (?:reception|main menu|menu|list|lobby|start|agents|operator)"
@@ -193,8 +203,6 @@ _BACK = re.compile(
     r"|(?:switch|change) (?:agents?|sessions?)|check (?:on )?the others"
     r")(?: please| now| thanks| thank you)?"
 )
-_SWITCH_PREFIXES = (("switch", "to"), ("talk", "to"), ("speak", "to"), ("connect", "me", "to"),
-                    ("put", "me", "through", "to"), ("take", "me", "to"))
 ESCAPE_MAX_WORDS = 8
 
 
@@ -206,9 +214,7 @@ def escape(text: str, sessions: Sequence[tuple[int, str]]) -> Command | None:
         return None
     if _BACK.fullmatch(" ".join(words)):
         return Command("reception")
-    i = 1 if words[:1] == ["please"] else 0
-    if any(tuple(words[i : i + len(p)]) == p for p in _SWITCH_PREFIXES) and (
-            number := _pick(words, sessions)) is not None:
+    if (number := _pick(words, sessions, switch=True)) is not None:
         return Command("pick", number)
     return None
 

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from callmaibe import conversation
-from callmaibe.audio import FRAME_BYTES, SAMPLE_RATE
+from callmaibe.audio import FRAME_BYTES, FRAME_MS, SAMPLE_RATE
 from callmaibe.audio.vad import TurnEvent
 from callmaibe.config import Config
 from callmaibe.conversation import GOODBYE_IDLE, CallManager
@@ -52,8 +52,8 @@ class FakeSTT(STT):
 class FakeDetector:
     """Any non-zero frame is speech; 10 silent frames (200 ms) end the turn."""
 
-    def __init__(self, end_frames: int = 10):
-        self.end_frames = end_frames
+    def __init__(self, end_frames: int = 10, end_silence_ms: int | None = None):
+        self.end_frames = end_silence_ms // FRAME_MS if end_silence_ms else end_frames
         self.reset()
 
     def reset(self):

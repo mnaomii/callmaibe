@@ -5,7 +5,7 @@ Interface used by the daemon:
     mgr = CallManager(telephony, tts, stt, cfg)
     mgr.start(message, topic=None) -> TurnResult     # dial, ring, speak, listen
     mgr.accept(call) -> call_id | None               # answer an incoming call (the lobby)
-    mgr.say(call_id, message, expect_reply=True) -> TurnResult
+    mgr.say(call_id, message, expect_reply=True, end_silence_ms=None) -> TurnResult
     mgr.end(call_id, message=None) -> TurnResult     # IN_CALL if they talk over the goodbye
     mgr.active() -> dict | None                      # {"call_id", "state", "started_at", "turns"}
     mgr.live(call_id, heard, cue_only=False)         # an incoming call handed to an agent (or back)
@@ -356,7 +356,9 @@ class CallManager:
                 self._fail(sess, e)
                 return None
 
-    def say(self, call_id: str, message: str, expect_reply: bool = True) -> TurnResult:
+    def say(self, call_id: str, message: str, expect_reply: bool = True,
+            end_silence_ms: int | None = None) -> TurnResult:
+        """`end_silence_ms`: the pause that ends their reply, for this turn (e.g. dictation)."""
         sess = self._lookup(call_id)
         if sess is None:
             return self._stale(call_id)
@@ -364,7 +366,7 @@ class CallManager:
             if (early := self._resume(sess)) is not None:
                 return early
             try:
-                return self._turn(sess, message, expect_reply)
+                return self._turn(sess, message, expect_reply, end_silence_ms=end_silence_ms)
             except Exception as e:  # noqa: BLE001 - any failure becomes ERROR
                 return self._fail(sess, e)
 
@@ -403,9 +405,12 @@ class CallManager:
         return True
 
     def cut(self, call_id: str) -> None:
-        """End the running turn at once (it returns TRANSFERRED); the next one waits for live()."""
+        """End the running turn at once (it returns TRANSFERRED); the next one waits for live().
+        Returns once that turn is over, so a live() right after can't undo the cut first."""
         if (sess := self._lookup(call_id)) is not None:
             sess.cut.set()
+            with sess.op_lock:
+                pass
 
     def active(self) -> dict | None:
         with self._lock:
@@ -498,7 +503,7 @@ class CallManager:
 
     # ------------------------------------------------------------------ one turn
     def _turn(self, sess: _Session, message: str, expect_reply: bool,
-              ending: bool = False) -> TurnResult:
+              ending: bool = False, end_silence_ms: int | None = None) -> TurnResult:
         """Speak `message`, then listen. The person can talk over any message, a goodbye
         (`ending`) too; then the call stays up. After a goodbye in full we hang up at once.
         If they spoke while the agent worked, `message` is not said: they go first."""
@@ -515,7 +520,8 @@ class CallManager:
                 return self._between_turns(sess, TurnResult(
                     Status.IN_CALL, user_said=held, call_id=sess.call_id, reason=NOT_SAID))
             sess.note("Agent", message)
-            det = self._detector_factory()
+            det = self._detector_factory(**({"end_silence_ms": end_silence_ms}
+                                             if end_silence_ms else {}))
             grace = c.first_turn_grace_s if sess.turns == 1 else BARGE_GRACE_S
             barge = c.barge_in and call.full_duplex
             barged = self._speak(sess, message, barge=barge, det=det, grace_s=grace)
@@ -806,8 +812,8 @@ class CallManager:
         return path
 
     # ------------------------------------------------------------------ defaults
-    def _default_detector(self):
+    def _default_detector(self, end_silence_ms: int | None = None):
         from .audio.vad import TurnDetector
         c = self._cfg.conversation
-        return TurnDetector(end_silence_ms=c.end_silence_ms, max_turn_s=c.max_turn_s,
-                            aggressiveness=c.vad_aggressiveness)
+        return TurnDetector(end_silence_ms=end_silence_ms or c.end_silence_ms,
+                            max_turn_s=c.max_turn_s, aggressiveness=c.vad_aggressiveness)

@@ -15,7 +15,7 @@ from callmaibe.harnesses import Event
 from callmaibe.lobby import Lobby, ago, briefing, detail, short
 from callmaibe.policy import Policy
 from callmaibe.telephony.base import CallState, EndReason
-from callmaibe.telephony.fake import FakeTelephony
+from callmaibe.telephony.fake import FakeTelephony, silence
 from tests.test_conversation import FakeDetector, FakeSTT, FakeTTS, speech
 
 PIN = "482915"
@@ -344,6 +344,7 @@ def test_star_while_the_agent_works_and_while_it_talks(world):
     assert until(lambda: len(w.tts.texts) >= 8)
     call.press("*")                                   # mid-sentence
     assert until(lambda: r, timeout=5) and r[0]["status"] == "transferred"
+    assert call.stop_count >= 1                       # cut off, not played to the end
     assert until(lambda: len(w.tts.texts) >= 9)
     assert w.tts.texts[8].startswith("You're back at reception.")
     call.remote_hangup()
@@ -491,3 +492,147 @@ def test_unanswered_and_hung_up_wishes_get_line_busy(world):
     assert until(lambda: res) and res[0]["status"] == "line_busy"
     assert "hung up" in res[0]["reason"]
     assert w.lobby.call_waiting("mcp-c", "Hi.", "/w/api") is None    # no call: dial as usual
+
+
+# ---------------------------------------------------------------- by ear (real-call bugs)
+def garden(w, listener=True):
+    """api (1, can't be put through) and garden (2, a Claude Code session with a listener)."""
+    w.reg.on_event(Event("claude", "prompt", "a", cwd="/w/api", prompt="Add tests"), "Claude Code")
+    w.reg.on_event(Event("claude", "stop", "g", cwd="/w/garden"), "Claude Code")
+    return Agent(w, key="claude:g", session="mcp-g") if listener else None
+
+
+@pytest.mark.parametrize("said", ["To.", "Too.", "Two.", "I want to talk to two.",
+                                  "Put me through to two."])
+def test_two_by_ear_puts_you_through(world, said):
+    w = world
+    ag = garden(w)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, said)
+    res = ag.pickup("Hi, it's garden.")
+    me.after(4, "Hello.")
+    assert until(lambda: res) and res[0]["status"] == "in_call"
+    assert w.tts.texts[2] == "Putting you through to garden."
+    call.remote_hangup()
+
+
+def test_take_me_back_is_never_a_message(world):
+    w = world
+    agents(w.reg)                                     # two (thesis) waits for you: message only
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "Two.")
+    me.after(3, "Take me back.")                      # at "Want to leave it a message?"
+    me.after(4, "Message for two.")
+    me.after(5, "Take me back.")                      # at "What's your message?"
+    me.after(6, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[2].endswith("Want to leave it a message?")
+    assert w.tts.texts[3].startswith("You're back at reception. Two agents are running.")
+    assert w.tts.texts[4] == "What's your message?"
+    assert w.tts.texts[5].startswith("You're back at reception. Two agents are running.")
+    assert all(not a.inbox for a in w.reg.snapshot())
+
+
+def test_star_in_the_menu_goes_back_to_reception(world):
+    w = world
+    agents(w.reg)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, keys="*")                             # the briefing's question
+    me.after(3, "Message for one.")
+    me.after(4, keys="*")                             # "What's your message?"
+    me.after(5, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[2].startswith("You're back at reception. Two agents are running.")
+    assert w.tts.texts[3] == "What's your message?"
+    assert w.tts.texts[4].startswith("You're back at reception.")
+    assert all(not a.inbox for a in w.reg.snapshot())
+
+
+def test_star_while_a_prompt_plays_cuts_it_off(world):
+    w = world
+    agents(w.reg)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    assert until(lambda: len(w.tts.texts) >= 2)
+    call.press("*")
+    me.after(3, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[2].startswith("You're back at reception.")
+
+
+def test_busy_agent_is_put_through_when_its_turn_ends(world):
+    w = world
+    garden(w, listener=False)
+    assert w.reg.listen("claude:g", timeout=0.01) is None     # it has a listener hook...
+    w.reg.on_event(Event("claude", "prompt", "g", prompt="Fix the fence"), "Claude Code")
+    assert not w.reg.listening("claude:g")                    # ...used up: it is busy
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "Talk to two.")
+    assert until(lambda: len(w.tts.texts) >= 3)
+    assert w.tts.texts[2] == "Putting you through to garden. It's busy, so it may take a moment."
+    time.sleep(0.3)                                           # its turn ends: a new listener
+    w.reg.on_event(Event("claude", "stop", "g"), "Claude Code")
+    got = w.reg.listen("claude:g", timeout=5)
+    assert "call_pickup" in got
+    res = w.lobby.pickup(re.search(r"code (\w+)", got)[1], "mcp-g", "Hi, done with the fence.")
+    assert res["status"] in ("in_call", "no_reply")
+    call.remote_hangup()
+
+
+def test_no_pickup_takes_the_doorbell_back(world, monkeypatch):
+    from callmaibe import lobby as lobby_mod
+
+    monkeypatch.setattr(lobby_mod, "PICKUP_S", 0.3)
+    w = world
+    garden(w, listener=False)
+    w.reg.listen("claude:g", timeout=0.01)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "Two.")
+    me.after(4, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[3].startswith("garden didn't pick up.")
+    assert w.reg.listen("claude:g", timeout=0.05) is None     # no stale doorbell later
+
+
+def test_dictated_message_is_not_cut_at_a_short_pause(world):
+    w = world
+    agents(w.reg)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "Message for one.")
+    me.after(3)                                       # "What's your message?" played
+    w.stt.replies += ["Just", "another test."]
+    with call._cv:                                    # a breath longer than end_silence_ms
+        call._incoming += speech(0.4) + silence(0.6) + speech(0.4)
+    me.after(4, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert "Got it, for api: Just another test." in w.tts.texts[3]
+    assert [m["text"] for m in w.reg.snapshot()[1].inbox] == ["Just another test."]
+
+
+def test_same_names_say_their_topic(tmp_path):
+    reg = Registry(tmp_path / "a.json", clock=lambda: 1000.0)
+    for sid in ("a", "b", "c"):
+        reg.on_event(Event("claude", "start", sid, cwd="C:\\w\\callmaibe"), "Claude Code")
+    reg.on_event(Event("claude", "prompt", "a", prompt="Fix the lobby tests. Then push."),
+                 "Claude Code")
+    reg.on_event(Event("claude", "stop", "a"), "Claude Code")
+    reg.on_event(Event("claude", "prompt", "b", prompt="Write the docs"), "Claude Code")
+    text = briefing(reg.snapshot(), 1000.0)
+    assert "One, callmaibe, about: Fix the lobby tests., finished just now." in text
+    assert "Two, callmaibe, is working on: Write the docs." in text
+    assert "Three, callmaibe, is idle." in text
+    reg.on_event(Event("claude", "start", "d", cwd="/w/api"), "Claude Code")
+    assert "Four, api, is idle." in briefing(reg.snapshot(), 1000.0)

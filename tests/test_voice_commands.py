@@ -30,6 +30,19 @@ CASES = [
     ("won", "pick", 1, ""),
     ("tree", "pick", 3, ""),
     ("Free.", "pick", 3, ""),
+    ("Two.", "pick", 2, ""),
+    ("To.", "pick", 2, ""),
+    # natural phrasings
+    ("I want to talk to two", "pick", 2, ""),
+    ("Put me through to two.", "pick", 2, ""),
+    ("Let me talk to two.", "pick", 2, ""),
+    ("Can I talk to two?", "pick", 2, ""),
+    ("Connect me with two.", "pick", 2, ""),
+    ("Could I please talk to number two?", "pick", 2, ""),
+    ("talk to too", "pick", 2, ""),
+    ("Talk to to.", "pick", 2, ""),
+    ("talk with thesis", "pick", 2, ""),
+    ("I'd like to speak to the thesis one", "pick", 2, ""),
     # pick by name
     ("thesis", "pick", 2, ""),
     ("Thesis.", "pick", 2, ""),
@@ -128,6 +141,9 @@ CASES = [
     ("did you get my message to two", "unknown", None, ""),
     ("I sent a message to bob", "unknown", None, ""),
     ("one more thing for two", "unknown", None, ""),
+    ("Take me back.", "unknown", None, ""),            # escape() catches it in the menu
+    ("I want to go for a walk", "unknown", None, ""),
+    ("can I go to the store for two hours", "unknown", None, ""),
 ]
 
 
@@ -172,11 +188,18 @@ def test_no_sessions() -> None:
     ("Switch to three.", Command("pick", 3)),
     ("Talk to thesis.", Command("pick", 2)),
     ("Please connect me to one.", Command("pick", 1)),
+    ("I want to talk to two.", Command("pick", 2)),
+    ("Can I talk to too?", Command("pick", 2)),
+    ("Put me through to thesis.", Command("pick", 2)),
+    ("No, take me back.", Command("reception")),
+    ("Talk to someone else.", Command("reception")),
     ("Two.", None),
     ("Select two.", None),
     ("Go back to the previous version.", None),
     ("Go back.", None),
     ("Switch to log scale.", None),
+    ("Can I see the log?", None),
+    ("To.", None),
     ("Yes, and then send the reception email to another agent of ours.", None),
 ])
 def test_escape(text: str, want: Command | None) -> None:
