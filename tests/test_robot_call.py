@@ -1,8 +1,9 @@
 """A robot caller phones in over real SIP with real speech, so calling in can be tested end
 to end without the user. It replays the first real call (2026-12-17):
 
-    "two" -> put through to a scripted agent -> talk -> star -> reception -> "talk to two"
-    (the agent is busy: the phone waits for it) -> "take me back" -> reception ->
+    "two" (over the briefing) -> put through to a scripted agent -> talk -> star -> reception
+    (a short line) -> "list" (the whole briefing), keypad 2 over it (the agent is busy: the
+    phone waits for it) -> "take me back" -> reception (a short line again) ->
     "message for two: hello there" -> bye
 
 The robot is a second pjsua2 account in our Endpoint calling ours on 127.0.0.1 over PCMU at
@@ -35,7 +36,7 @@ import pytest
 pytestmark = [pytest.mark.slow, pytest.mark.sip, pytest.mark.network]
 
 PIN = "482915"
-SAYS = ("Two.", "Please run the tests.", "Talk to two.", "Take me back.",
+SAYS = ("Two.", "Please run the tests.", "List.", "Take me back.",
         "Message for two: hello there.", "Bye.")
 
 
@@ -197,6 +198,21 @@ def test_robot_calls_in(tmp_path, monkeypatch, caplog):
         print(f"phone: {text}")
         return text
 
+    def starts(expect):
+        """Wait until the phone has begun a line with `expect` in it, and a moment more: the
+        robot then talks (or keys) over it, past the echo grace."""
+        def line():
+            for i in range(seen[0], len(phone.said)):
+                if expect.lower() in phone.said[i][0].lower():
+                    seen[0] = i + 1
+                    return phone.said[i][0]
+            return None
+        text = _until(line, 120, f"the phone to begin {expect!r}; it said "
+                      f"{[t for t, _ in phone.said[seen[0]:]]}")
+        time.sleep(1.2)
+        print(f"phone: {text}")
+        return text
+
     def say(text):
         print(f"robot: {text}")
         call.play(robot_says[text])
@@ -207,19 +223,21 @@ def test_robot_calls_in(tmp_path, monkeypatch, caplog):
         assert call.wait_answered(10) is CallState.ACTIVE
         heard("Enter your PIN")
         press(PIN + "#")
-        heard("agents are running")
-        say("Two.")
+        starts("agents are running")
+        say("Two.")                                          # over the briefing
         heard("Putting you through to garden.")
         heard("Hi, it's garden.")
         say("Please run the tests.")
         heard("Sure, running them now.")
         press("*")
-        heard("You're back at reception.")
-        say("Talk to two.")
+        back1 = heard("You're back at reception.")
+        say("List.")
+        starts("agents are running")
+        press("2")                                           # over the briefing again
         heard("It's busy")
         heard("Hello again.")
         say("Take me back.")
-        heard("You're back at reception.")
+        back2 = heard("You're back at reception.")
         say("Message for two: hello there.")
         assert "hello there" in heard("Got it, for garden").lower()
         say("Bye.")
@@ -238,6 +256,10 @@ def test_robot_calls_in(tmp_path, monkeypatch, caplog):
         tel.stop()
 
     assert "error" not in agent, agent
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert log.count("barge-in after") >= 1                      # "Two." cut the briefing
+    assert "keyed 2" in log                                      # so did the keypad
+    assert back1 == back2 == "You're back at reception. Say a number, or list."
     assert agent["pickup1"]["status"] == "in_call"
     assert "test" in agent["pickup1"]["user_said"].lower()
     assert agent["say1"]["status"] == "transferred"              # star

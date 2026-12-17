@@ -83,6 +83,7 @@ class ConversationCfg:
     keep_transcripts: bool = True
     barge_in: bool = True                           # let you interrupt the agent while it speaks
     barge_in_min_ms: int = 700                      # sustained speech needed to interrupt
+    reception_barge_in_min_ms: int = 300            # the same while the call-in menu speaks (a lone "two")
     first_turn_grace_s: float = 2.5                 # no barge-in this long into the opening message
     vad_aggressiveness: int = 3                     # webrtcvad 0-3; higher rejects more noise
     debug_audio: bool = False                       # save incoming call audio to <home>/logs/audio/

@@ -202,6 +202,16 @@ def test_no_barge_in_from_short_noise_bursts(make, cfg):
     assert len(tel.last_call.played) == tel.last_call.queued_bytes
 
 
+def test_a_short_word_does_not_interrupt_an_agent(make, cfg):
+    # 0.4 s is enough at reception (reception_barge_in_min_ms) but not on an agent's call
+    cfg.conversation.first_turn_grace_s = 0.4
+    mgr, tel, _ = make("later", incoming=[1.0, speech(0.4), 3.2, speech(0.5), 2.0])
+    r = mgr.start(LONG)
+    assert r.status is Status.IN_CALL and r.user_said == "later"
+    assert tel.last_call.stop_count == 0
+    assert len(tel.last_call.played) == tel.last_call.queued_bytes
+
+
 def test_barge_in_disabled(make, cfg):
     cfg.conversation.barge_in = False
     cfg.conversation.first_turn_grace_s = 0.4

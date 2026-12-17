@@ -65,6 +65,15 @@ You:   Yes. Switch to one.
   "connect me with two". A lone "to" or "too" is two.
 - Star and the back-to-reception phrases ("take me back", "reception") work anywhere on the
   call and are never taken as a message.
+- **Interrupting reception**: talk over it (a lone "two" is enough, 300 ms of speech:
+  `reception_barge_in_min_ms`; an agent's live talk keeps 700 ms) or press a digit. A digit
+  stops what plays at once and picks that agent like saying its number. With more than nine
+  agents a number ends with hash or a 1.5 s pause. Digits are ignored while an agent talks.
+- **Coming back to reception** (star, "take me back", the agent's hand-back, a timeout) says a
+  short line, "You're back at reception. Say a number, or list.", plus any notice ("api is
+  still busy", "thesis wanted to talk to you"). "List", "who's there", "repeat" or "the
+  agents" read the whole briefing. The first briefing after the PIN is always whole.
+- "No" at "Want to leave it a message?" goes back to reception; "bye" hangs up.
 - A dictated message ends after 2 s of silence, not the usual 0.9 s, so a pause to think
   doesn't cut it in two.
 - Two agents with the same name (two sessions in one folder) also say their topic:
@@ -453,6 +462,7 @@ How it works:
   | say "reception", "back to the menu", "another agent", "someone else", "take me back", ... | short phrases only (`voice_commands.escape`); "go back to the previous version" still reaches the agent. In the menu they are never taken as a message |
   | say "switch to three" / "talk to thesis" / "I want to talk to two" | straight on to that agent |
   | press star | always, in the menu too; it cuts off whatever plays, the agent mid-sentence too |
+  | press an agent's number | in the menu, at once; ignored while an agent talks |
   | the agent calls `call_end` | on these calls it hands you back instead of hanging up |
   | no pickup within 60 s | "It didn't pick up. It may be busy, or waiting for you in the terminal. Want to leave it a message?" |
   | the agent silent for 5 minutes | "It is still busy. You're back at reception." |
@@ -508,7 +518,8 @@ wsl -e bash -lc 'cd /mnt/c/.../callmaibe && CALLMAIBE_HOME=/mnt/c/Users/<you>/Ap
 ```
 
 (`CALLMAIBE_HOME` only points at the speech models.) It is marked slow, sip and network, so
-the required CI jobs skip it; the weekly external job runs it. First run, 93 s:
+the required CI jobs skip it; the weekly external job runs it. First run, 93 s (before reception could be interrupted; the
+steps below changed after, see "Interrupting reception"):
 
 | Robot | Whisper heard | Phone |
 |---|---|---|
@@ -523,6 +534,20 @@ the required CI jobs skip it; the weekly external job runs it. First run, 93 s:
 
 Kokoro's "two" was heard right over PCMU, so the robot doesn't reproduce the "Cool." from the
 real call; a human voice on the Linphone app is harder.
+
+### Interrupting reception (2026-12-17)
+
+From the second real call: a lone "two" (about 0.5 s) never reached the 700 ms barge-in
+threshold, so everything the user said landed after the briefing finished, and every return
+to reception replayed it (about 15 s with four agents).
+
+- Reception's barge-in needs 300 ms (`reception_barge_in_min_ms`); the first 0.4 s of each
+  prompt is still ignored (line echo), and the PIN prompt keeps `first_turn_grace_s`.
+- Keypad digits pick an agent and cut the speech (`Lobby._keypad`, `Lobby._keyed`).
+- Returning says `BACK` plus `REPRISE`; "list" and friends read the briefing. One agent only:
+  the one-agent sentence is short already, so it is still read.
+- The robot scenario now interrupts the briefing with a spoken "Two." and with keypad 2
+  (over the briefing read for "List."), and checks the short line twice.
 
 ### Call waiting (built 2026-12-17)
 

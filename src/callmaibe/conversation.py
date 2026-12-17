@@ -529,7 +529,8 @@ class CallManager:
                                              if end_silence_ms else {}))
             grace = c.first_turn_grace_s if sess.turns == 1 else BARGE_GRACE_S
             barge = c.barge_in and call.full_duplex
-            barged = self._speak(sess, message, barge=barge, det=det, grace_s=grace)
+            barged = self._speak(sess, message, barge=barge, det=det, grace_s=grace,
+                                 min_ms=c.reception_barge_in_min_ms if sess.lobby else None)
             if barged:
                 sess.lines[-1] = (*sess.lines[-1][:2], message + " [interrupted]")
             wait_s = c.listen_timeout_s if expect_reply else 0.0
@@ -554,8 +555,9 @@ class CallManager:
         return self._between_turns(sess, TurnResult(status, call_id=sess.call_id))
 
     def _speak(self, sess: _Session, text: str, barge: bool, det=None,
-               grace_s: float = BARGE_GRACE_S) -> bool:
-        """Play `text`, streaming TTS sentences as they come. Returns True on barge-in.
+               grace_s: float = BARGE_GRACE_S, min_ms: int | None = None) -> bool:
+        """Play `text`, streaming TTS sentences as they come. Returns True on barge-in,
+        after `min_ms` (default barge_in_min_ms) of sustained speech.
 
         Raises _CallEnded (with the partial reply if the user was talking) if the call drops.
         """
@@ -590,7 +592,7 @@ class CallManager:
         sess.producer.start()
         played_frames = 0
         armed = False
-        need = max(1, self._cfg.conversation.barge_in_min_ms // FRAME_MS)
+        need = max(1, (min_ms or self._cfg.conversation.barge_in_min_ms) // FRAME_MS)
         recent: deque[bool] = deque(maxlen=need + 300 // FRAME_MS)   # voiced flags, sliding window
         try:
             while True:

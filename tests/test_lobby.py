@@ -321,7 +321,7 @@ def test_live_talk_then_back_to_reception_by_voice(world):
     assert until(lambda: r) and r[0]["status"] == "transferred"
     me.after(6, "Bye.")
     assert until(lambda: call.state is CallState.ENDED)
-    assert w.tts.texts[5].startswith("You're back at reception. Two agents are running.")
+    assert w.tts.texts[5] == "You're back at reception. Say a number, or list."
     assert until(lambda: w.mgr.active() is None)
     assert w.lobby.turn(ag.cid, ag.session, "Still there?")["status"] == "ended"
     assert w.lobby.turn(ag.cid, "someone-else", "hi") is None
@@ -391,7 +391,7 @@ def test_quiet_agent_keeps_the_line_then_hands_back(world, monkeypatch):
     w.cfg.conversation.idle_hangup_s = 0.2            # the outbound idle hang-up must not fire
     assert until(lambda: len(w.tts.texts) >= 5, timeout=5)
     assert call.state is CallState.ACTIVE
-    assert w.tts.texts[4].startswith("api is still busy. You're back at reception.")
+    assert w.tts.texts[4] == "api is still busy. You're back at reception. Say a number, or list."
     assert w.lobby.turn(ag.cid, ag.session, "Done.")["status"] == "transferred"
     call.remote_hangup()
 
@@ -444,7 +444,7 @@ def test_an_agent_calling_while_you_are_at_reception(world):
     assert r["status"] == "ended"
     me.after(6, "Bye.")
     assert until(lambda: call.state is CallState.ENDED)
-    assert w.tts.texts[5].startswith("You're back at reception. Two agents")
+    assert w.tts.texts[5] == "You're back at reception. Say a number, or list."
 
 
 def test_later_and_the_briefing_mentions_it(world):
@@ -531,9 +531,9 @@ def test_take_me_back_is_never_a_message(world):
     me.after(6, "Bye.")
     assert until(lambda: call.state is CallState.ENDED)
     assert w.tts.texts[2].endswith("Want to leave it a message?")
-    assert w.tts.texts[3].startswith("You're back at reception. Two agents are running.")
+    assert w.tts.texts[3] == "You're back at reception. Say a number, or list."
     assert w.tts.texts[4] == "What's your message?"
-    assert w.tts.texts[5].startswith("You're back at reception. Two agents are running.")
+    assert w.tts.texts[5] == "You're back at reception. Say a number, or list."
     assert all(not a.inbox for a in w.reg.snapshot())
 
 
@@ -548,7 +548,7 @@ def test_star_in_the_menu_goes_back_to_reception(world):
     me.after(4, keys="*")                             # "What's your message?"
     me.after(5, "Bye.")
     assert until(lambda: call.state is CallState.ENDED)
-    assert w.tts.texts[2].startswith("You're back at reception. Two agents are running.")
+    assert w.tts.texts[2] == "You're back at reception. Say a number, or list."
     assert w.tts.texts[3] == "What's your message?"
     assert w.tts.texts[4].startswith("You're back at reception.")
     assert all(not a.inbox for a in w.reg.snapshot())
@@ -652,3 +652,113 @@ def test_transcript_logging_is_opt_in(world, caplog, on):
     assert until(lambda: call.state is CallState.ENDED)
     assert ("You: Bye." in caplog.text) is on
     assert ("menu: 'Bye.' -> Command(kind='bye'" in caplog.text) is on
+
+
+# ---------------------------------------------------------------- interrupting reception
+def ring_in(w):
+    call = w.tel.ring("sip:me@example.org")
+    return call, Caller(call, w.tts, w.stt)
+
+
+def test_a_digit_during_the_briefing_stops_it_and_picks_that_agent(world):
+    w = world
+    ag = garden(w)
+    call, me = ring_in(w)
+    me.after(1, keys=PIN + "#")
+    assert until(lambda: len(w.tts.texts) >= 2 and call.playing())     # the briefing plays
+    call.press("2")
+    res = ag.pickup("Hi, it's garden.")
+    me.after(4, "Hello.")
+    assert until(lambda: res) and res[0]["status"] == "in_call"
+    assert call.stop_count >= 1
+    assert w.tts.texts[2] == "Putting you through to garden."
+    call.remote_hangup()
+
+
+def test_a_digit_for_an_agent_that_cannot_come_offers_a_message(world):
+    w = world
+    garden(w, listener=False)
+    call, me = ring_in(w)
+    me.after(1, keys=PIN + "#")
+    assert until(lambda: len(w.tts.texts) >= 2 and call.playing())
+    call.press("1")                                   # api: working, no listener
+    me.after(3, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[2].startswith("One, api, Claude Code.")
+    assert w.tts.texts[2].endswith("Want to leave it a message?")
+
+
+def test_keyed_numbers_past_nine_end_with_hash_or_a_pause(world):
+    w = world
+    for i in range(11):
+        w.reg.on_event(Event("claude", "start", f"s{i}", cwd=f"/w/p{i}"), "Claude Code")
+    call, me = ring_in(w)
+    me.after(1, keys=PIN + "#")
+    assert until(lambda: len(w.tts.texts) >= 2 and call.playing())
+    call.press("11")                                  # two digits: no wait for a third
+    me.after(3, keys="1#")
+    me.after(4, keys="1")                             # then a pause ends it
+    me.after(5, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert [t.split(",")[0] for t in w.tts.texts[2:5]] == ["Eleven", "One", "One"]
+
+
+def test_a_short_word_interrupts_the_briefing(world):
+    w = world
+    ag = garden(w)
+    call, me = ring_in(w)
+    me.after(1, keys=PIN + "#")
+    assert until(lambda: len(w.tts.texts) >= 2)
+    w.stt.replies.append("Two.")
+    with call._cv:                                    # past the echo grace, then a lone 0.4 s "two"
+        call._incoming += silence(0.5) + speech(0.4)
+    res = ag.pickup("Hi, it's garden.")
+    me.after(4, "Hello.")
+    assert until(lambda: res) and res[0]["status"] == "in_call"
+    assert call.stop_count >= 1
+    assert w.tts.texts[2] == "Putting you through to garden."
+    call.remote_hangup()
+
+
+def test_coming_back_says_a_short_line_and_list_reads_it_all(world):
+    w = world
+    agents(w.reg)
+    call, me = ring_in(w)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "Take me back.")
+    me.after(3, "The agents.")
+    me.after(4, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[1].startswith("Two agents are running.")
+    assert w.tts.texts[2] == "You're back at reception. Say a number, or list."
+    assert w.tts.texts[3].startswith("Two agents are running.")
+
+
+def test_the_short_line_keeps_the_notice_that_an_agent_wanted_you(world):
+    w = world
+    agents(w.reg)
+    call, me = ring_in(w)
+    me.after(1)
+    res = wish(w, "mcp-c", "Can we talk?", "/w/thesis")
+    call.press(PIN + "#")
+    me.after(2, "Later.")
+    assert until(lambda: res)
+    me.after(3, "Take me back.")
+    me.after(4, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[3] == ("You're back at reception. thesis wanted to talk to you. "
+                              "Say a number, or list.")
+
+
+def test_no_to_a_message_goes_back_to_the_menu_and_bye_hangs_up(world):
+    w = world
+    agents(w.reg)
+    call, me = ring_in(w)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "Two.")
+    me.after(3, "No.")                                # at "Want to leave it a message?"
+    me.after(4, "No.")                                # at the menu: nothing more
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[2].endswith("Want to leave it a message?")
+    assert w.tts.texts[3] == "Okay. You're back at reception. Say a number, or list."
+    assert w.tts.texts[-1] == "Bye."
