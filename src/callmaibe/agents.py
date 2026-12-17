@@ -6,7 +6,8 @@ in the session's inbox. A listener (Claude Code's background hook, `hook --liste
 them at once, even mid-turn or while the session is idle. Otherwise they go out at the end
 of the agent's turn (it then keeps going) or with the next prompt. Not after a tool call:
 text there sits next to the tool's output, and the model rightly treats it as untrusted
-(checked with Claude Code, 2026-11-02).
+(checked with Claude Code, 2026-11-02). Messages a session didn't get before it ended wait
+KEEP_ENDED_S for it to come back with the same id (`claude --resume`).
 State survives a daemon restart in <home>/agents.json.
 """
 
@@ -29,6 +30,7 @@ TTL_S = 24 * 3600            # a session with no events for this long is gone
 MAX_SESSIONS = 50
 MAX_TEXT = 400               # stored prompt / question / last-message length
 LISTEN_S = 23 * 3600         # a listener waits this long; its hook timeout is 24 h
+KEEP_ENDED_S = 3600          # undelivered messages of an ended session wait this long for a resume
 INJECTED = re.compile(r"<[a-z][\w-]*[\s>]")   # harness text as the prompt, e.g. <task-notification>
 
 WORKING, NEEDS_YOU, DONE, READY = "working", "needs_you", "done", "ready"
@@ -84,6 +86,7 @@ class Registry:
         self._agents: dict[str, Agent] = {}
         self._waiters: dict[str, threading.Event] = {}   # key -> the newest listener
         self._rings: dict[str, str] = {}                 # key -> a doorbell for its listener
+        self._ended: dict[str, dict] = {}                # key -> {"inbox", "at"}: kept for a resume
         self._load()
 
     # ------------------------------------------------------------------ hook events
@@ -100,8 +103,9 @@ class Registry:
                 if a is not None:
                     del self._agents[key]
                     if a.inbox:
-                        log.info("session %s ended with %d undelivered message(s)",
-                                 a.number, len(a.inbox))
+                        log.info("session %s ended with %d undelivered message(s); kept for "
+                                 "an hour in case it resumes", a.number, len(a.inbox))
+                        self._ended[key] = {"inbox": a.inbox, "at": now}
                     self._save()
                 return None
             if a is None:
@@ -132,6 +136,11 @@ class Registry:
         number = next(n for n in range(1, MAX_SESSIONS + 2) if n not in used)
         a = Agent(key, ev.harness, label, ev.session_id, number, since=now, seen=now)
         self._agents[key] = a
+        if kept := self._ended.pop(key, None):          # resumed: its messages are still here
+            a.inbox = kept["inbox"]
+            log.info("session %s came back: %d message(s) for it", number, len(a.inbox))
+            if (w := self._waiters.get(key)) is not None:
+                w.set()
         return a
 
     def _set(self, a: Agent, state: str, now: float) -> None:
@@ -251,7 +260,10 @@ class Registry:
         old = [k for k, a in self._agents.items() if now - a.seen > TTL_S]
         for k in old:
             del self._agents[k]
-        return bool(old)
+        gone = [k for k, e in self._ended.items() if now - e["at"] > KEEP_ENDED_S]
+        for k in gone:
+            del self._ended[k]
+        return bool(old or gone)
 
     def _load(self) -> None:
         try:
@@ -260,11 +272,12 @@ class Registry:
             for item in raw.get("agents", []):
                 a = Agent(**{k: v for k, v in item.items() if k in known})
                 self._agents[a.key] = a
+            self._ended = dict(raw.get("ended", {}))
         except (OSError, ValueError, TypeError, AttributeError):
             pass
 
     def _save(self) -> None:
-        data = {"agents": [asdict(a) for a in self._agents.values()]}
+        data = {"agents": [asdict(a) for a in self._agents.values()], "ended": self._ended}
         tmp = self._path.with_name(f"{self._path.name}.{os.getpid()}.tmp")
         try:
             tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
