@@ -237,6 +237,8 @@ uri = ""                       # "sip:agent@sip.linphone.org"
 username = ""                  # auth user; empty = the user part of uri
 password_env = "CALLMAIBE_SIP_PASSWORD"   # optional env var; overrides the keyring entry
 transport = "tls"              # tls | tcp | udp
+tls_verify = true              # check the server's TLS certificate; false only for a private server
+tls_ca_file = ""               # trusted CA bundle (PEM); empty = the system bundle
 stun = ["stun.linphone.org"]
 turn_server = ""               # "host:port"; empty = no TURN
 turn_username = ""
@@ -304,6 +306,8 @@ wsl_python = "~/.venvs/callmaibe/bin/python"
 - On Windows, enable WSL mirrored networking (`networkingMode=mirrored` in `.wslconfig`, then `wsl --shutdown`); the default NAT inside WSL is an extra hop.
 
 **488 Not Acceptable Here.** Encryption mismatch. The Linphone apps require SRTP on sip.linphone.org accounts. Keep `media.encryption = "srtp"` and `account.transport = "tls"`. `"none"` is for other providers.
+
+**Registration fails with `SSL certificate verification error`.** The SIP server's certificate did not check out against the CA bundle. Install your distro's CA certificates (`ca-certificates` on Debian/Ubuntu), or point `account.tls_ca_file` at a PEM bundle. If no bundle is found at all, the daemon refuses to start and says so. For a private server with a self-signed certificate, put that certificate in `tls_ca_file`; `tls_verify = false` turns the check off entirely (not recommended).
 
 **The daemon does not start.** Run it in the foreground to see the error: `callmaibe daemon`. Check `callmaibe status` (it shows how the daemon runs: native or WSL). On Windows with `runner = "wsl"`, test the WSL side directly: `wsl.exe --exec sh -c '$HOME/.venvs/callmaibe/bin/python -m callmaibe status'`. Common causes: the WSL venv is missing (re-run `scripts\install.ps1`), `wsl_distro` names a distro that does not exist, or port 47823 is taken (change `daemon.port`). Also look at the logs directory below.
 
