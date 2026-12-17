@@ -614,6 +614,20 @@ def test_cut_ends_a_turn_but_not_the_call(make):
     assert mgr.say(r.call_id, SHORT, expect_reply=False).status is Status.IN_CALL
 
 
+def test_cut_does_not_wait_for_the_next_turn(make):
+    # the menu thread can take the turn lock again before the keypad's cut() wakes up
+    mgr, _, _ = make("ok")
+    r = mgr.start(SHORT)
+    sess = mgr._lookup(r.call_id)
+    with sess.op_lock:                                  # the next turn, already running
+        t = threading.Thread(target=mgr.cut, args=(r.call_id,))
+        t.start()
+        assert wait_for(sess.cut.is_set)
+        assert mgr.live(r.call_id, None)                # the cut was used up
+        t.join(1)
+        assert not t.is_alive()
+
+
 def test_live_call_reports_speech_and_never_idles_out(make, cfg):
     cfg.conversation.idle_hangup_s = 0.3
     # 10 s (0.1 s real) before "reception": live() must be set by then, even on a slow runner

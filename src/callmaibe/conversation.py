@@ -411,11 +411,14 @@ class CallManager:
 
     def cut(self, call_id: str) -> None:
         """End the running turn at once (it returns TRANSFERRED); the next one waits for live().
-        Returns once that turn is over, so a live() right after can't undo the cut first."""
+        Returns once that turn is over, so a live() right after can't undo the cut first.
+        Not once the lock is free: the caller's thread may take it again for its next turn
+        first and hold it for a whole prompt and listen, while keys pile up unread."""
         if (sess := self._lookup(call_id)) is not None:
             sess.cut.set()
-            with sess.op_lock:
-                pass
+            # ponytail: poll; a cut is a keypress, rare. Cleared = a live(None) used it up.
+            while sess.cut.is_set() and sess.op_lock.locked():
+                time.sleep(0.005)
 
     def active(self) -> dict | None:
         with self._lock:
