@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 300" width="1000" height="300" role="img" aria-labelledby="t d">
+  <title id="t">callmaibe</title>
+  <desc id="d">A terminal where a coding agent finishes its work and starts a call, connected by a line to a phone that shows an incoming call from my-agent.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    .ring { animation: ring 2.4s ease-out infinite; }
+    .ring2 { animation-delay: .4s; }
+    .wave { animation: pulse 1.6s ease-in-out infinite; }
+    @keyframes ring { 0% { opacity: 0; } 30% { opacity: 1; } 100% { opacity: 0; } }
+    @keyframes pulse { 50% { opacity: .35; } }
+    @media (prefers-reduced-motion: reduce) { .ring, .wave { animation: none; } }
+  </style>
+  <rect width="1000" height="300" rx="22" fill="#E6F2E4"/>
+
+  <text x="48" y="118" font-size="56" font-weight="700" fill="#12301F" letter-spacing="-1">callmaibe</text>
+  <text x="50" y="162" font-size="19" fill="#3B5A45">Your coding agent phones you when it's done</text>
+  <text x="50" y="189" font-size="19" fill="#3B5A45">or stuck. You talk; it gets your words as text.</text>
+
+  <g font-size="13" fill="#12301F">
+    <rect x="50" y="214" width="112" height="28" rx="14" fill="none" stroke="#7FA97A"/>
+    <text x="106" y="233" text-anchor="middle">local speech</text>
+    <rect x="172" y="214" width="160" height="28" rx="14" fill="none" stroke="#7FA97A"/>
+    <text x="252" y="233" text-anchor="middle">encrypted SIP calls</text>
+    <rect x="342" y="214" width="196" height="28" rx="14" fill="none" stroke="#7FA97A"/>
+    <text x="440" y="233" text-anchor="middle">off until you turn it on</text>
+  </g>
+
+  <!-- terminal -->
+  <g transform="translate(-10 0)">
+  <rect x="566" y="58" width="226" height="176" rx="10" fill="#FBFDFA" stroke="#9CC398"/>
+  <path d="M566 82 H792" stroke="#9CC398"/>
+  <circle cx="582" cy="70" r="4" fill="#7FA97A"/><circle cx="596" cy="70" r="4" fill="#7FA97A"/><circle cx="610" cy="70" r="4" fill="#7FA97A"/>
+  <g class="m" font-size="12">
+    <text x="580" y="108" fill="#3B5A45">● migrating the tests</text>
+    <text x="580" y="128" fill="#3B5A45">  41 passed, 2 failed</text>
+    <text x="580" y="160" fill="#96470F">● call_start</text>
+    <text x="580" y="180" fill="#256B42">  ringing…</text>
+    <rect x="580" y="198" width="120" height="6" rx="3" fill="#CFE4CB"/>
+    <rect x="580" y="212" width="80" height="6" rx="3" fill="#CFE4CB"/>
+  </g>
+  </g>
+
+  <!-- line between them -->
+  <path class="wave" d="M782 150 H796 q5 -14 10 0 t10 0 t10 0 t10 0 t10 0 H848" fill="none" stroke="#96470F" stroke-width="2.5" stroke-linecap="round"/>
+
+  <!-- phone -->
+  <g transform="translate(-18 0)">
+  <rect x="866" y="40" width="98" height="210" rx="20" fill="#FBFDFA" stroke="#9CC398" stroke-width="2"/>
+  <rect x="898" y="50" width="34" height="5" rx="2.5" fill="#9CC398"/>
+  <text x="915" y="84" font-size="10" fill="#3B5A45" text-anchor="middle">incoming call</text>
+  <circle cx="915" cy="122" r="20" fill="#CFE4CB" stroke="#96470F" stroke-width="1.5"/>
+  <circle cx="915" cy="116" r="6" fill="#96470F"/>
+  <path d="M904 133 q11 -12 22 0" fill="#96470F"/>
+  <text x="915" y="166" font-size="13" font-weight="600" fill="#12301F" text-anchor="middle">my-agent</text>
+  <circle cx="893" cy="214" r="12" fill="#C0504D"/>
+  <path d="M887 214 h12" stroke="#E6F2E4" stroke-width="2.5" stroke-linecap="round"/>
+  <circle cx="937" cy="214" r="12" fill="#256B42"/>
+  <path d="M931 214 l4 4 l8 -8" stroke="#E6F2E4" stroke-width="2.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="none" stroke="#96470F" stroke-width="2" stroke-linecap="round">
+    <path class="ring" d="M972 44 a26 26 0 0 1 8 18"/>
+    <path class="ring ring2" d="M978 32 a40 40 0 0 1 12 30"/>
+  </g>
+  </g>
+</svg>

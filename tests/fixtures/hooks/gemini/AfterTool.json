@@ -1,0 +1,1 @@
+{"session_id": "s-3", "transcript_path": "/tmp/g.json", "cwd": "/work/app", "timestamp": "2026-11-02T10:00:00Z", "hook_event_name": "AfterTool", "tool_name": "run_shell_command", "tool_input": {"command": "pytest -q"}, "tool_response": {"llmContent": "3 passed"}}

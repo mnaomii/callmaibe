@@ -1,0 +1,1 @@
+{"session_id": "s-1", "transcript_path": "/tmp/t.jsonl", "cwd": "/work/app", "hook_event_name": "Notification", "message": "Claude needs your permission to use Bash", "title": "Permission needed", "notification_type": "permission_prompt"}

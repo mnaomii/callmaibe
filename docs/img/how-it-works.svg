@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 520" width="1000" height="520" role="img" aria-labelledby="t d">
+  <title id="t">How callmaibe works</title>
+  <desc id="d">Your agent uses the callmaibe MCP tools. The callmaibe daemon checks whether calls are allowed, speaks and listens locally, and places a SIP call over TLS with SRTP audio through a SIP provider such as sip.linphone.org. The Linphone app rings, you answer and talk, and your words go back to the agent as text.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    .m { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace; }
+    .h { font-size: 18px; font-weight: 650; fill: #12301F; }
+    .s { font-size: 13.5px; fill: #3B5A45; }
+    .e { font-size: 12.5px; fill: #96470F; }
+    .node { fill: #F5FAF3; stroke: #9CC398; stroke-width: 1.5; }
+    .own { fill: #F5FAF3; stroke: #96470F; stroke-width: 1.5; }
+    .call { stroke: #96470F; stroke-width: 2.5; fill: none; }
+    .back { stroke: #256B42; stroke-width: 2.5; fill: none; stroke-dasharray: 7 6; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#96470F"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="#256B42"/></marker>
+  </defs>
+  <rect width="1000" height="520" rx="22" fill="#E6F2E4"/>
+
+  <rect x="30" y="34" width="940" height="208" rx="16" fill="#D6EAD3" stroke="#B5D3B0"/>
+  <text x="52" y="62" font-size="13" fill="#3B5A45">your computer</text>
+  <rect x="30" y="296" width="600" height="168" rx="16" fill="#D6EAD3" stroke="#B5D3B0"/>
+  <text x="52" y="488" font-size="13" fill="#3B5A45">your phone</text>
+
+  <!-- top row -->
+  <rect class="node" x="60" y="84" width="240" height="128" rx="12"/>
+  <text class="h" x="80" y="118">Your agent</text>
+  <text class="s" x="80" y="146">Claude Code, Codex CLI,</text>
+  <text class="s" x="80" y="166">Cursor or any MCP client</text>
+
+  <rect class="own" x="380" y="84" width="220" height="128" rx="12"/>
+  <text class="h" x="400" y="118">callmaibe mcp</text>
+  <text class="s" x="400" y="146">one per agent session</text>
+  <text class="s m" x="400" y="168" font-size="12.5">call_start  call_say</text>
+  <text class="s m" x="400" y="188" font-size="12.5">call_end  call_status</text>
+
+  <rect class="own" x="680" y="84" width="260" height="128" rx="12"/>
+  <text class="h" x="700" y="118">callmaibe daemon</text>
+  <text class="s" x="700" y="146">decides if a call is allowed</text>
+  <text class="s" x="700" y="166">speaks and listens locally</text>
+  <text class="s" x="700" y="186">holds the one phone line</text>
+
+  <path class="call" d="M300 148 H374" marker-end="url(#a)"/>
+  <text class="e" x="340" y="138" text-anchor="middle">MCP</text>
+  <path class="call" d="M600 148 H674" marker-end="url(#a)"/>
+  <text class="e" x="640" y="138" text-anchor="middle">localhost</text>
+
+  <!-- down -->
+  <path class="call" d="M810 212 V318" marker-end="url(#a)"/>
+  <text class="e" x="824" y="258">SIP over TLS,</text>
+  <text class="e" x="824" y="276">SRTP audio</text>
+
+  <!-- bottom row -->
+  <rect class="node" x="680" y="324" width="260" height="120" rx="12"/>
+  <text class="h" x="700" y="358">SIP provider</text>
+  <text class="s" x="700" y="386">sip.linphone.org or another</text>
+  <text class="s" x="700" y="406">free accounts work</text>
+
+  <rect class="node" x="380" y="324" width="220" height="120" rx="12"/>
+  <text class="h" x="400" y="358">the Linphone app</text>
+  <text class="s" x="400" y="386">a push wakes it, so it</text>
+  <text class="s" x="400" y="406">rings even when closed</text>
+
+  <rect class="node" x="60" y="324" width="240" height="120" rx="12"/>
+  <circle cx="98" cy="372" r="11" fill="#256B42"/>
+  <path d="M78 412 q20 -32 40 0 z" fill="#256B42"/>
+  <text class="h" x="136" y="372">You</text>
+  <text class="s" x="136" y="398">answer, talk,</text>
+  <text class="s" x="136" y="418">decide</text>
+
+  <path class="call" d="M680 384 H606" marker-end="url(#a)"/>
+  <text class="e" x="640" y="374" text-anchor="middle">push, call</text>
+  <path class="call" d="M380 384 H306" marker-end="url(#a)"/>
+  <text class="e" x="340" y="374" text-anchor="middle">voice</text>
+
+  <!-- back up -->
+  <path class="back" d="M180 324 V218" marker-end="url(#b)"/>
+  <text x="194" y="262" font-size="12.5" fill="#256B42">your words go back</text>
+  <text x="194" y="280" font-size="12.5" fill="#256B42">to the agent as text</text>
+</svg>

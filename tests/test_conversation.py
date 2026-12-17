@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from callmaibe import conversation
-from callmaibe.audio import FRAME_BYTES, SAMPLE_RATE
+from callmaibe.audio import FRAME_BYTES, FRAME_MS, SAMPLE_RATE
 from callmaibe.audio.vad import TurnEvent
 from callmaibe.config import Config
 from callmaibe.conversation import GOODBYE_IDLE, CallManager
@@ -52,8 +52,8 @@ class FakeSTT(STT):
 class FakeDetector:
     """Any non-zero frame is speech; 10 silent frames (200 ms) end the turn."""
 
-    def __init__(self, end_frames: int = 10):
-        self.end_frames = end_frames
+    def __init__(self, end_frames: int = 10, end_silence_ms: int | None = None):
+        self.end_frames = end_silence_ms // FRAME_MS if end_silence_ms else end_frames
         self.reset()
 
     def reset(self):
@@ -196,6 +196,16 @@ def test_no_barge_in_from_short_noise_bursts(make, cfg):
     cfg.conversation.first_turn_grace_s = 0.4
     burst = speech(0.2)
     mgr, tel, _ = make("later", incoming=[1.0, burst, 0.5, burst, 0.5, burst, 1.0, speech(0.5), 2.0])
+    r = mgr.start(LONG)
+    assert r.status is Status.IN_CALL and r.user_said == "later"
+    assert tel.last_call.stop_count == 0
+    assert len(tel.last_call.played) == tel.last_call.queued_bytes
+
+
+def test_a_short_word_does_not_interrupt_an_agent(make, cfg):
+    # 0.4 s is enough at reception (reception_barge_in_min_ms) but not on an agent's call
+    cfg.conversation.first_turn_grace_s = 0.4
+    mgr, tel, _ = make("later", incoming=[1.0, speech(0.4), 3.2, speech(0.5), 2.0])
     r = mgr.start(LONG)
     assert r.status is Status.IN_CALL and r.user_said == "later"
     assert tel.last_call.stop_count == 0
@@ -590,3 +600,42 @@ def test_backchannel_gives_time_to_go_on(cfg, go_on):
             assert f.asked == ["bc"]                    # a "yeah" they didn't talk past: no ack
     finally:
         mgr.close()
+
+
+def test_cut_ends_a_turn_but_not_the_call(make):
+    mgr, tel, _ = make("ok", incoming=[0.5, speech(0.3)])
+    r = mgr.start(SHORT)
+    call = tel.last_call
+    threading.Timer(0.3, mgr.cut, args=(r.call_id,)).start()
+    r2 = mgr.say(r.call_id, LONG * 20)
+    assert r2.status is Status.TRANSFERRED
+    assert call.state is CallState.ACTIVE and len(call.played) < call.queued_bytes
+    assert mgr.live(r.call_id, None)                    # back to the menu: cut is cleared
+    assert mgr.say(r.call_id, SHORT, expect_reply=False).status is Status.IN_CALL
+
+
+def test_cut_does_not_wait_for_the_next_turn(make):
+    # the menu thread can take the turn lock again before the keypad's cut() wakes up
+    mgr, _, _ = make("ok")
+    r = mgr.start(SHORT)
+    sess = mgr._lookup(r.call_id)
+    with sess.op_lock:                                  # the next turn, already running
+        t = threading.Thread(target=mgr.cut, args=(r.call_id,))
+        t.start()
+        assert wait_for(sess.cut.is_set)
+        assert mgr.live(r.call_id, None)                # the cut was used up
+        t.join(1)
+        assert not t.is_alive()
+
+
+def test_live_call_reports_speech_and_never_idles_out(make, cfg):
+    cfg.conversation.idle_hangup_s = 0.3
+    # 10 s (0.1 s real) before "reception": live() must be set by then, even on a slow runner
+    mgr, tel, _ = make("ok", "reception", incoming=[0.5, speech(0.3), 10.0, speech(0.3)])
+    r = mgr.start(SHORT)
+    heard = []
+    assert mgr.live(r.call_id, heard.append, cue_only=True)
+    assert wait_for(lambda: heard == ["reception"])
+    time.sleep(0.6)
+    assert tel.last_call.state is CallState.ACTIVE
+    assert not mgr.live("deadbeef", None)

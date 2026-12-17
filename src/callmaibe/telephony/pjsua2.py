@@ -16,18 +16,20 @@ import heapq
 import itertools
 import logging
 import queue
+import ssl
 import threading
 import time
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
+from pathlib import Path
 
 import pjsua2 as pj
 
 from .. import __version__, paths
 from ..audio import FRAME_BYTES, FRAME_MS, SAMPLE_RATE
 from ..config import Config
-from .base import Call, CallState, EndReason, Telephony
+from .base import Call, CallState, EndReason, Telephony, address
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +44,24 @@ _TRANSPORTS = {
 }
 _PROTO_NAMES = {getattr(pj, n): n.removeprefix("PJMEDIA_TP_PROTO_")
                 for n in dir(pj) if n.startswith("PJMEDIA_TP_PROTO_")}
+_CA_FILES = (
+    "/etc/ssl/certs/ca-certificates.crt",    # Debian, Ubuntu (WSL)
+    "/etc/pki/tls/certs/ca-bundle.crt",      # Fedora, RHEL
+    "/etc/ssl/cert.pem",                     # macOS, Alpine
+)
+
+
+def _ca_file(configured: str) -> str:
+    """The CA bundle that TLS server certificates are checked against."""
+    if configured:
+        if not Path(configured).is_file():
+            raise ValueError(f"account.tls_ca_file {configured!r} does not exist")
+        return configured
+    for p in (ssl.get_default_verify_paths().openssl_cafile, *_CA_FILES):
+        if p and Path(p).is_file():
+            return p
+    raise ValueError("no CA bundle found to check the SIP server's TLS certificate: set "
+                     "account.tls_ca_file, or account.tls_verify = false for a private server")
 
 
 def _audio_format() -> "pj.MediaFormatAudio":
@@ -58,8 +78,8 @@ def _uri_parts(uri: str) -> tuple[str, str]:
     return user, host
 
 
-def _end_reason(code: int, confirmed: bool) -> EndReason:
-    if confirmed:
+def _end_reason(code: int, confirmed: bool, incoming: bool = False) -> EndReason:
+    if confirmed or (incoming and code == 487):      # 487: the caller gave up before we answered
         return EndReason.REMOTE_HANGUP
     if code in (486, 600):
         return EndReason.BUSY
@@ -116,6 +136,14 @@ class _PjCall(pj.Call):
         except Exception:
             log.exception("onCallMediaState")
 
+    def onDtmfDigit(self, prm):
+        # One call per key press, for RFC 4733 events and SIP INFO alike.
+        try:
+            if self.owner is not None:
+                self.owner._on_dtmf(str(prm.digit))
+        except Exception:
+            log.exception("onDtmfDigit")
+
 
 class _Account(pj.Account):
     def __init__(self, tel: "Pjsua2Telephony"):
@@ -129,14 +157,8 @@ class _Account(pj.Account):
             log.exception("onRegState")
 
     def onIncomingCall(self, prm):
-        # v1 never takes inbound calls.
         try:
-            c = _PjCall(self, None, prm.callId)
-            op = pj.CallOpParam()
-            op.statusCode = 486
-            c.hangup(op)
-            log.info("rejected an inbound call")
-            self._tel._schedule(1.0, lambda: c)      # keep the object alive briefly, then drop it
+            self._tel._on_incoming(self, prm.callId)
         except Exception:
             log.exception("onIncomingCall")
 
@@ -145,10 +167,13 @@ class _Account(pj.Account):
 class Pjsua2Call(Call):
     full_duplex = True
 
-    def __init__(self, tel: "Pjsua2Telephony"):
+    def __init__(self, tel: "Pjsua2Telephony", *, incoming: bool = False, caller: str = ""):
         self._tel = tel
+        self.incoming = incoming
+        self.caller = caller
         self._cv = threading.Condition()
-        self._state = CallState.DIALING
+        self._state = CallState.RINGING if incoming else CallState.DIALING
+        self._dtmf: deque[str] = deque()
         self._end: EndReason | None = None
         self.end_detail = ""
         self._confirmed = False
@@ -199,8 +224,30 @@ class Pjsua2Call(Call):
     def hangup(self) -> None:
         self._end_locally(EndReason.LOCAL_HANGUP)
 
+    def answer(self) -> None:
+        if not self.incoming:
+            raise RuntimeError("only an incoming call can be answered")
+
+        def do():
+            if self._state is CallState.ENDED or self._pj is None:
+                return                           # the caller gave up first
+            op = pj.CallOpParam()
+            op.statusCode = 200
+            self._pj.answer(op)
+
+        self._tel._exec(do)
+        log.info("answered the call from %s", self.caller)
+
+    def reject(self, code: int = 486) -> None:
+        self._end_locally(EndReason.LOCAL_HANGUP, code)
+
+    def read_dtmf(self, timeout_s: float) -> str | None:
+        with self._cv:
+            self._cv.wait_for(lambda: self._dtmf or self._state is CallState.ENDED, timeout_s)
+            return self._dtmf.popleft() if self._dtmf else None
+
     # --- internals ---
-    def _end_locally(self, reason: EndReason) -> None:
+    def _end_locally(self, reason: EndReason, code: int = 0) -> None:
         with self._cv:
             if self._state is CallState.ENDED:
                 return
@@ -208,7 +255,12 @@ class Pjsua2Call(Call):
             self._end = reason
             self._cv.notify_all()
         self.stop_playback()
-        self._tel._post(self._pj_hangup)
+        self._tel._post(lambda: self._pj_hangup(code))
+
+    def _on_dtmf(self, digit: str) -> None:      # pj thread
+        with self._cv:
+            self._dtmf.append(digit)
+            self._cv.notify_all()
 
     def _pull(self) -> bytes:                    # clock thread
         with self._out_lock:
@@ -229,11 +281,14 @@ class Pjsua2Call(Call):
                     del self._in_partial[:FRAME_BYTES]
             self._cv.notify_all()
 
-    def _pj_hangup(self) -> None:                # pj thread
+    def _pj_hangup(self, code: int = 0) -> None:     # pj thread
         if self._pj is None:
             return
+        op = pj.CallOpParam()
+        if code:
+            op.statusCode = code                 # the final answer to a call still ringing
         try:
-            self._pj.hangup(pj.CallOpParam())
+            self._pj.hangup(op)
         except pj.Error as e:
             log.debug("hangup: %s", e.info())
 
@@ -251,7 +306,7 @@ class Pjsua2Call(Call):
             elif st == pj.PJSIP_INV_STATE_DISCONNECTED:
                 if self._state is not CallState.ENDED:
                     self._state = CallState.ENDED
-                    self._end = _end_reason(int(ci.lastStatusCode), self._confirmed)
+                    self._end = _end_reason(int(ci.lastStatusCode), self._confirmed, self.incoming)
                     self.end_detail = f"{int(ci.lastStatusCode)} {ci.lastReason}"
                 self._tel._post(self._release)
             self._cv.notify_all()
@@ -314,6 +369,8 @@ class Pjsua2Telephony(Telephony):
         self._ep = None
         self._acc: _Account | None = None
         self._calls: set[Pjsua2Call] = set()
+        self._inbound: Callable[[str], bool] | None = None
+        self._incoming: queue.Queue[Pjsua2Call] = queue.Queue()
         self._registered = False
         self._reg_event = threading.Event()
         self.last_reg_code: int | None = None
@@ -379,6 +436,52 @@ class Pjsua2Telephony(Telephony):
         self._exec(do)
         log.info("dialing %s", uri)
         return call
+
+    def set_inbound(self, allow: Callable[[str], bool] | None) -> None:
+        self._inbound = allow                    # read on the pj thread, per incoming call
+
+    def wait_incoming(self, timeout_s: float) -> Pjsua2Call | None:
+        end = time.monotonic() + timeout_s
+        while True:
+            try:
+                call = self._incoming.get(timeout=max(0.0, end - time.monotonic()))
+            except queue.Empty:
+                return None
+            if call.state is not CallState.ENDED:    # skip callers who already gave up
+                return call
+
+    def _on_incoming(self, acc: "_Account", call_id: int) -> None:     # pj thread
+        pc = _PjCall(acc, None, call_id)
+        caller = address(pc.getInfo().remoteUri)
+        allow = self._inbound
+        try:
+            ok = allow is not None and bool(allow(caller))
+        except Exception:
+            log.exception("inbound allow check failed")
+            ok = False
+        op = pj.CallOpParam()
+        if not ok:
+            code = op.statusCode = 486 if allow is None else 403
+
+            def refuse():
+                # Not inside onIncomingCall: a final answer there frees the INVITE that
+                # pjsua still holds, and pjsua then aborts (pjsip_rx_data_free_cloned).
+                try:
+                    pc.hangup(op)
+                except pj.Error as e:
+                    log.debug("refuse: %s", e.info())
+                self._schedule(1.0, lambda: pc)  # keep the object alive briefly, then drop it
+
+            self._post(refuse)
+            log.info("refusing an inbound call from %s (%d)", caller, code)
+            return
+        call = Pjsua2Call(self, incoming=True, caller=caller)
+        call._pj, pc.owner = pc, call
+        self._calls.add(call)
+        op.statusCode = 180
+        pc.answer(op)
+        log.info("inbound call from %s is ringing", caller)
+        self._incoming.put(call)
 
     # --- command queue ---
     def _exec(self, fn: Callable, timeout_s: float = 10.0):
@@ -454,6 +557,14 @@ class Pjsua2Telephony(Telephony):
 
     def _init(self) -> None:
         cfg = self._cfg
+        # Config errors first: once the Endpoint singleton exists, a raise keeps it alive in
+        # the traceback and the next pj.Endpoint() in this process aborts.
+        transport = cfg.account.transport.lower()
+        if transport not in _TRANSPORTS:
+            raise ValueError(f"account.transport must be tls, tcp or udp, not {transport!r}")
+        verify = transport == "tls" and cfg.account.tls_verify
+        ca_file = _ca_file(cfg.account.tls_ca_file) if verify else ""
+
         ep = self._ep = pj.Endpoint()
         ep.libCreate()
 
@@ -486,14 +597,15 @@ class Pjsua2Telephony(Telephony):
         ep.libInit(epc)
         ep.audDevManager().setNullDev()
 
-        transport = cfg.account.transport.lower()
-        if transport not in _TRANSPORTS:
-            raise ValueError(f"account.transport must be tls, tcp or udp, not {transport!r}")
         tcfg = pj.TransportConfig()
         tcfg.port = self._sip_port
         if transport == "tls":
-            tcfg.tlsConfig.verifyServer = False
-            log.warning("TLS server certificate is NOT verified (no CA bundle configured yet)")
+            tcfg.tlsConfig.verifyServer = verify
+            if verify:
+                tcfg.tlsConfig.CaListFile = ca_file
+                log.info("TLS: checking the server certificate against %s", ca_file)
+            else:
+                log.warning("TLS server certificate is NOT verified (account.tls_verify = false)")
         tid = ep.transportCreate(_TRANSPORTS[transport], tcfg)
         ep.libStart()
         self._set_codecs()

@@ -4,9 +4,12 @@ Interface used by the daemon:
 
     mgr = CallManager(telephony, tts, stt, cfg)
     mgr.start(message, topic=None) -> TurnResult     # dial, ring, speak, listen
-    mgr.say(call_id, message, expect_reply=True) -> TurnResult
+    mgr.accept(call) -> call_id | None               # answer an incoming call (the lobby)
+    mgr.say(call_id, message, expect_reply=True, end_silence_ms=None) -> TurnResult
     mgr.end(call_id, message=None) -> TurnResult     # IN_CALL if they talk over the goodbye
     mgr.active() -> dict | None                      # {"call_id", "state", "started_at", "turns"}
+    mgr.live(call_id, heard, cue_only=False)         # an incoming call handed to an agent (or back)
+    mgr.cut(call_id)                                 # stop the turn now: it returns TRANSFERRED
     mgr.close()
 
 All methods block until their turn finishes and are safe to call from
@@ -91,10 +94,17 @@ class _Session:
     wav: wave.Wave_write | None = None
     ear: "_Ear | None" = None           # the between-turns listener, handed to the next turn
     pending: list[str] = field(default_factory=list)   # said while the agent worked
+    lobby: bool = False                 # an incoming call run by the daemon's own menu
+    heard: Callable[[str], None] | None = None   # live: told each phrase said while the agent works
+    cue_only: bool = False              # between turns: the cue sound, no spoken fillers
+    cut: threading.Event = field(default_factory=threading.Event)   # cut(): end the turn now
+    log_text: bool = False              # conversation.log_transcripts: each line to the log too
 
     def note(self, who: str, text: str) -> None:
         if text:
             self.lines.append((datetime.now(), who, text))
+            if self.log_text:
+                log.info("call %s: %s: %s", self.call_id, who, text)
 
 
 def _db(det) -> str:
@@ -103,6 +113,10 @@ def _db(det) -> str:
 
 
 class _CallEnded(Exception):
+    pass
+
+
+class _Cut(Exception):
     pass
 
 
@@ -300,7 +314,8 @@ class CallManager:
         with self._lock:
             if self._active is not None:
                 return TurnResult(Status.LINE_BUSY, reason="another call is already active")
-            sess = _Session(uuid.uuid4().hex[:8], topic)
+            sess = _Session(uuid.uuid4().hex[:8], topic,
+                            log_text=self._cfg.conversation.log_transcripts)
             self._active = sess
         with sess.op_lock:
             try:
@@ -318,7 +333,37 @@ class CallManager:
             except Exception as e:  # noqa: BLE001 - any failure becomes ERROR
                 return self._fail(sess, e)
 
-    def say(self, call_id: str, message: str, expect_reply: bool = True) -> TurnResult:
+    def accept(self, call: Call, topic: str = "call in") -> str | None:
+        """Answer a ringing incoming call and own it like a placed one: say/end drive it.
+
+        For the daemon's own menu, so between turns there are no thinking fillers, and
+        speech while it works is dropped rather than held. None if the line is busy or the
+        caller is gone; the call is then left to the caller to reject.
+        """
+        with self._lock:
+            if self._active is not None:
+                return None
+            sess = _Session(uuid.uuid4().hex[:8], topic, lobby=True,
+                            log_text=self._cfg.conversation.log_transcripts)
+            sess.call = call
+            self._active = sess
+        with sess.op_lock:
+            try:
+                call.answer()
+                if call.wait_answered(10) is not CallState.ACTIVE:
+                    self._finish(sess, TurnResult(Status.ENDED, call_id=sess.call_id),
+                                 transcript=False)
+                    return None
+                sess.answered_mono = time.monotonic()
+                log.info("call %s: answered a call from %s", sess.call_id, call.caller)
+                return sess.call_id
+            except Exception as e:  # noqa: BLE001
+                self._fail(sess, e)
+                return None
+
+    def say(self, call_id: str, message: str, expect_reply: bool = True,
+            end_silence_ms: int | None = None) -> TurnResult:
+        """`end_silence_ms`: the pause that ends their reply, for this turn (e.g. dictation)."""
         sess = self._lookup(call_id)
         if sess is None:
             return self._stale(call_id)
@@ -326,7 +371,7 @@ class CallManager:
             if (early := self._resume(sess)) is not None:
                 return early
             try:
-                return self._turn(sess, message, expect_reply)
+                return self._turn(sess, message, expect_reply, end_silence_ms=end_silence_ms)
             except Exception as e:  # noqa: BLE001 - any failure becomes ERROR
                 return self._fail(sess, e)
 
@@ -346,6 +391,34 @@ class CallManager:
                 return self._finish(sess, TurnResult(Status.ENDED, call_id=sess.call_id))
             except Exception as e:  # noqa: BLE001 - any failure becomes ERROR
                 return self._fail(sess, e)
+
+    def live(self, call_id: str, heard: Callable[[str], None] | None,
+             cue_only: bool = False) -> bool:
+        """Hand an incoming call to an agent (`heard` set) or back to the menu (None).
+
+        Live, between turns it sounds like an outgoing call (cue sound; fillers unless
+        `cue_only`), `heard(text)` gets each phrase said while the agent works, and there is
+        no idle hang-up: whoever handed it over decides when the agent took too long.
+        False if there is no such call.
+        """
+        sess = self._lookup(call_id)
+        if sess is None:
+            return False
+        sess.heard, sess.cue_only, sess.lobby = heard, cue_only, heard is None
+        if heard is None:
+            sess.cut.clear()
+        return True
+
+    def cut(self, call_id: str) -> None:
+        """End the running turn at once (it returns TRANSFERRED); the next one waits for live().
+        Returns once that turn is over, so a live() right after can't undo the cut first.
+        Not once the lock is free: the caller's thread may take it again for its next turn
+        first and hold it for a whole prompt and listen, while keys pile up unread."""
+        if (sess := self._lookup(call_id)) is not None:
+            sess.cut.set()
+            # ponytail: poll; a cut is a keypress, rare. Cleared = a live(None) used it up.
+            while sess.cut.is_set() and sess.op_lock.locked():
+                time.sleep(0.005)
 
     def active(self) -> dict | None:
         with self._lock:
@@ -438,7 +511,7 @@ class CallManager:
 
     # ------------------------------------------------------------------ one turn
     def _turn(self, sess: _Session, message: str, expect_reply: bool,
-              ending: bool = False) -> TurnResult:
+              ending: bool = False, end_silence_ms: int | None = None) -> TurnResult:
         """Speak `message`, then listen. The person can talk over any message, a goodbye
         (`ending`) too; then the call stays up. After a goodbye in full we hang up at once.
         If they spoke while the agent worked, `message` is not said: they go first."""
@@ -446,17 +519,21 @@ class CallManager:
         c = self._cfg.conversation
         sess.turns += 1
         try:
-            if held := self._held(sess):
+            if sess.lobby:
+                self._held(sess)                 # the menu always speaks; they answer after
+            elif held := self._held(sess):
                 sess.note("Agent", message + " [not said: they spoke first]")
                 log.info("call %s: message held back, they spoke while the agent worked",
                          sess.call_id)
                 return self._between_turns(sess, TurnResult(
                     Status.IN_CALL, user_said=held, call_id=sess.call_id, reason=NOT_SAID))
             sess.note("Agent", message)
-            det = self._detector_factory()
+            det = self._detector_factory(**({"end_silence_ms": end_silence_ms}
+                                             if end_silence_ms else {}))
             grace = c.first_turn_grace_s if sess.turns == 1 else BARGE_GRACE_S
             barge = c.barge_in and call.full_duplex
-            barged = self._speak(sess, message, barge=barge, det=det, grace_s=grace)
+            barged = self._speak(sess, message, barge=barge, det=det, grace_s=grace,
+                                 min_ms=c.reception_barge_in_min_ms if sess.lobby else None)
             if barged:
                 sess.lines[-1] = (*sess.lines[-1][:2], message + " [interrupted]")
             wait_s = c.listen_timeout_s if expect_reply else 0.0
@@ -467,6 +544,10 @@ class CallManager:
             sess.note("You", text)
             return self._finish(sess, TurnResult(Status.ENDED_BY_USER, user_said=text,
                                                  call_id=sess.call_id))
+        except _Cut:
+            call.stop_playback()
+            sess.note("Agent", "[cut off: the call moved on]")
+            return TurnResult(Status.TRANSFERRED, call_id=sess.call_id)
         if text is not None:
             sess.note("You", text)
             return self._between_turns(sess, TurnResult(Status.IN_CALL, user_said=text,
@@ -477,8 +558,9 @@ class CallManager:
         return self._between_turns(sess, TurnResult(status, call_id=sess.call_id))
 
     def _speak(self, sess: _Session, text: str, barge: bool, det=None,
-               grace_s: float = BARGE_GRACE_S) -> bool:
-        """Play `text`, streaming TTS sentences as they come. Returns True on barge-in.
+               grace_s: float = BARGE_GRACE_S, min_ms: int | None = None) -> bool:
+        """Play `text`, streaming TTS sentences as they come. Returns True on barge-in,
+        after `min_ms` (default barge_in_min_ms) of sustained speech.
 
         Raises _CallEnded (with the partial reply if the user was talking) if the call drops.
         """
@@ -513,12 +595,14 @@ class CallManager:
         sess.producer.start()
         played_frames = 0
         armed = False
-        need = max(1, self._cfg.conversation.barge_in_min_ms // FRAME_MS)
+        need = max(1, (min_ms or self._cfg.conversation.barge_in_min_ms) // FRAME_MS)
         recent: deque[bool] = deque(maxlen=need + 300 // FRAME_MS)   # voiced flags, sliding window
         try:
             while True:
                 if errors:
                     raise errors[0]
+                if sess.cut.is_set():
+                    raise _Cut
                 frame = self._read(sess, READ_POLL_S)
                 if frame is None:
                     if call.state is CallState.ENDED:
@@ -556,6 +640,8 @@ class CallManager:
         c = self._cfg.conversation
         t0, frames = time.monotonic(), 0
         while True:
+            if sess.cut.is_set():
+                raise _Cut
             frame = self._read(sess, READ_POLL_S * 2)
             if frame is None:
                 if call.state is CallState.ENDED:
@@ -628,7 +714,7 @@ class CallManager:
         t = sess.idle_thread
         if t is not None:
             sess.idle_stop.set()
-            if t is not threading.current_thread():
+            if t is not threading.current_thread() and t.ident is not None:   # started
                 t.join()
             sess.idle_thread = None
 
@@ -646,10 +732,11 @@ class CallManager:
                 self._cue_pcm = b""
         return self._cue_pcm or None
 
-    def _idle_sound(self, slot: int, heard: bool) -> bytes | None:
+    def _idle_sound(self, slot: int, heard: bool, cue_only: bool = False) -> bytes | None:
         """Even slots speak a filler: first "Let me check." (only after the user spoke), then
         "Still on it." ones. Other slots, and any without a filler ready, play the cue sound."""
-        if slot % 2 == 0 and self._cfg.conversation.fillers and (heard or slot > 0):
+        if slot % 2 == 0 and self._cfg.conversation.fillers and (heard or slot > 0) \
+                and not cue_only:
             pcm = self._fillers.thinking(first=slot == 0 and heard)
             if pcm:
                 return pcm
@@ -674,6 +761,8 @@ class CallManager:
                     sess.note("You", text)
                     log.info("call %s: heard while the agent works; it gets this first",
                              sess.call_id)
+                    if sess.heard is not None:
+                        sess.heard(text)
                 if call.state is CallState.ENDED:
                     log.info("call %s: remote hangup between turns", sess.call_id)
                     self._remember(sess, TurnResult(Status.ENDED_BY_USER, call_id=sess.call_id,
@@ -681,6 +770,8 @@ class CallManager:
                                                     reason="you hung up"))
                     return
                 now = time.monotonic()
+                if sess.heard is not None:
+                    idle_deadline = now + c.idle_hangup_s    # live: the lobby times the agent
                 if now >= idle_deadline or now >= max_deadline:
                     reason = (f"idle for {c.idle_hangup_s:g} s without call_say"
                               if now >= idle_deadline else
@@ -690,13 +781,13 @@ class CallManager:
                     sess.note("Agent", GOODBYE_IDLE)
                     try:
                         self._speak(sess, GOODBYE_IDLE, barge=False)
-                    except _CallEnded:
+                    except (_CallEnded, _Cut):
                         pass
                     self._remember(sess, TurnResult(Status.ENDED, call_id=sess.call_id,
                                                     reason=reason))
                     return
-                if now >= next_cue and not call.playing() and not ear.in_speech:
-                    if pcm := self._idle_sound(slot, heard):    # (after any ack, not over them)
+                if now >= next_cue and not sess.lobby and not call.playing() and not ear.in_speech:
+                    if pcm := self._idle_sound(slot, heard, sess.cue_only):    # (after any ack, not over them)
                         call.play(pcm)
                     slot += 1
                     next_cue = now + self._cue_interval
@@ -731,8 +822,8 @@ class CallManager:
         return path
 
     # ------------------------------------------------------------------ defaults
-    def _default_detector(self):
+    def _default_detector(self, end_silence_ms: int | None = None):
         from .audio.vad import TurnDetector
         c = self._cfg.conversation
-        return TurnDetector(end_silence_ms=c.end_silence_ms, max_turn_s=c.max_turn_s,
-                            aggressiveness=c.vad_aggressiveness)
+        return TurnDetector(end_silence_ms=end_silence_ms or c.end_silence_ms,
+                            max_turn_s=c.max_turn_s, aggressiveness=c.vad_aggressiveness)

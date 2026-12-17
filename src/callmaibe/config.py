@@ -15,6 +15,8 @@ class AccountCfg:
     username: str = ""                              # auth user; defaults to the uri's user part
     password_env: str = "CALLMAIBE_SIP_PASSWORD"
     transport: str = "tls"                          # tls | tcp | udp
+    tls_verify: bool = True                         # check the server certificate; false only for private servers
+    tls_ca_file: str = ""                           # trusted CA bundle (PEM); empty = the system bundle
     stun: list[str] = field(default_factory=lambda: ["stun.linphone.org"])
     turn_server: str = ""                           # host:port, empty = no TURN
     turn_username: str = ""
@@ -81,9 +83,11 @@ class ConversationCfg:
     keep_transcripts: bool = True
     barge_in: bool = True                           # let you interrupt the agent while it speaks
     barge_in_min_ms: int = 700                      # sustained speech needed to interrupt
+    reception_barge_in_min_ms: int = 300            # the same while the call-in menu speaks (a lone "two")
     first_turn_grace_s: float = 2.5                 # no barge-in this long into the opening message
     vad_aggressiveness: int = 3                     # webrtcvad 0-3; higher rejects more noise
     debug_audio: bool = False                       # save incoming call audio to <home>/logs/audio/
+    log_transcripts: bool = False                   # debugging: log what is said and heard on calls
 
 
 @dataclass
@@ -99,6 +103,16 @@ class PolicyCfg:
     decline_snooze_min: float = 30
     once_permit_min: float = 10                     # how long /call now stays valid
     quiet_hours: list[QuietRange] = field(default_factory=list)
+
+
+@dataclass
+class InboundCfg:
+    """Calling in to check on agents. The on/off switch is `callmaibe inbound on|off`."""
+    allow: list[str] = field(default_factory=list)  # who may call in; empty = callee.uri
+    require_pin: bool = True                        # keypad PIN after answering (`callmaibe pin set`)
+    pin_env: str = "CALLMAIBE_PIN_HASH"             # env var with the PIN hash (WSL has no keyring)
+    pin_tries: int = 3                              # wrong PINs per call before the lockout
+    lockout_min: float = 15                         # nobody can call in this long after that
 
 
 @dataclass
@@ -119,6 +133,7 @@ class Config:
     stt: STTCfg = field(default_factory=STTCfg)
     conversation: ConversationCfg = field(default_factory=ConversationCfg)
     policy: PolicyCfg = field(default_factory=PolicyCfg)
+    inbound: InboundCfg = field(default_factory=InboundCfg)
     daemon: DaemonCfg = field(default_factory=DaemonCfg)
 
 

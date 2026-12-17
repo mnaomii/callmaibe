@@ -14,6 +14,7 @@ class Status(StrEnum):
     NO_ANSWER = "no_answer"          # rang out after ring_timeout_s
     BUSY = "busy"                    # user's phone reported busy
     LINE_BUSY = "line_busy"          # another call is already active on the daemon
+    TRANSFERRED = "transferred"      # the caller moved on (phone menu, another agent); may come back
     NOT_FOUND = "not_found"          # unknown or stale call_id
     ERROR = "error"                  # anything else; reason has details
 

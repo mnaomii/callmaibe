@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" width="1000" height="540" role="img" aria-labelledby="t d">
+  <title id="t">Calling in to check on your agents</title>
+  <desc id="d">Four steps: call the agent's SIP address from the Linphone app, type your PIN and hash, hear a briefing of the running agents, then say a number for details or leave a message. Claude Code gets a message within seconds, even when idle. Codex CLI and Gemini CLI get it when they finish their turn or with your next prompt.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; }
+    .h { font-size: 17px; font-weight: 650; fill: #12301F; }
+    .s { font-size: 13.5px; fill: #3B5A45; }
+    .q { font-size: 13.5px; fill: #12301F; font-style: italic; }
+    .n { font-size: 14px; font-weight: 700; fill: #E6F2E4; }
+    .card { fill: #F5FAF3; stroke: #9CC398; stroke-width: 1.5; }
+    .key { fill: #B5D3B0; }
+  </style>
+  <rect width="1000" height="540" rx="22" fill="#E6F2E4"/>
+
+  <!-- step 1 -->
+  <rect class="card" x="31" y="36" width="212" height="300" rx="12"/>
+  <circle cx="61" cy="68" r="15" fill="#96470F"/><text class="n" x="61" y="73" text-anchor="middle">1</text>
+  <text class="h" x="51" y="118">Call in</text>
+  <text class="s" x="51" y="146">Dial the agent's SIP</text>
+  <text class="s" x="51" y="166">address from the</text>
+  <text class="s" x="51" y="186">Linphone app.</text>
+  <text class="s" x="51" y="216">Only your own address</text>
+  <text class="s" x="51" y="236">gets an answer.</text>
+  <rect x="118" y="254" width="38" height="68" rx="8" fill="#E6F2E4" stroke="#7FA97A" stroke-width="1.5"/>
+  <circle cx="137" cy="284" r="9" fill="#96470F"/>
+  <g fill="none" stroke="#96470F" stroke-width="2" stroke-linecap="round"><path d="M164 266 a16 16 0 0 1 0 22"/><path d="M172 260 a26 26 0 0 1 0 34"/></g>
+
+  <!-- step 2 -->
+  <rect class="card" x="273" y="36" width="212" height="300" rx="12"/>
+  <circle cx="303" cy="68" r="15" fill="#96470F"/><text class="n" x="303" y="73" text-anchor="middle">2</text>
+  <text class="h" x="293" y="118">Type your PIN</text>
+  <text class="s" x="293" y="146">6 to 12 digits on the</text>
+  <text class="s" x="293" y="166">keypad, then #.</text>
+  <text class="s" x="293" y="196">3 wrong tries lock</text>
+  <text class="s" x="293" y="216">calling in for 15 min.</text>
+  <g>
+    <rect class="key" x="338" y="236" width="22" height="18" rx="4"/><rect class="key" x="368" y="236" width="22" height="18" rx="4"/><rect class="key" x="398" y="236" width="22" height="18" rx="4"/>
+    <rect class="key" x="338" y="260" width="22" height="18" rx="4"/><rect class="key" x="368" y="260" width="22" height="18" rx="4"/><rect class="key" x="398" y="260" width="22" height="18" rx="4"/>
+    <rect class="key" x="338" y="284" width="22" height="18" rx="4"/><rect class="key" x="368" y="284" width="22" height="18" rx="4"/><rect class="key" x="398" y="284" width="22" height="18" rx="4"/>
+    <rect class="key" x="368" y="308" width="22" height="18" rx="4"/><rect x="398" y="308" width="22" height="18" rx="4" fill="#96470F"/>
+    <text x="409" y="322" font-size="12" font-weight="700" fill="#E6F2E4" text-anchor="middle">#</text>
+  </g>
+
+  <!-- step 3 -->
+  <rect class="card" x="515" y="36" width="212" height="300" rx="12"/>
+  <circle cx="545" cy="68" r="15" fill="#96470F"/><text class="n" x="545" y="73" text-anchor="middle">3</text>
+  <text class="h" x="535" y="118">Hear the briefing</text>
+  <rect x="533" y="134" width="176" height="146" rx="10" fill="#E6F2E4" stroke="#7FA97A"/>
+  <text class="q" x="547" y="160">"Two agents are</text>
+  <text class="q" x="547" y="180">running. One, api,</text>
+  <text class="q" x="547" y="200">needs you: which</text>
+  <text class="q" x="547" y="220">database for tests?</text>
+  <text class="q" x="547" y="240">Two, docs, is</text>
+  <text class="q" x="547" y="260">working."</text>
+  <text class="s" x="535" y="310">Who needs you comes first.</text>
+
+  <!-- step 4 -->
+  <rect class="card" x="757" y="36" width="212" height="300" rx="12"/>
+  <circle cx="787" cy="68" r="15" fill="#96470F"/><text class="n" x="787" y="73" text-anchor="middle">4</text>
+  <text class="h" x="777" y="118">Pick, or message</text>
+  <text class="s" x="777" y="146">Say a number for details:</text>
+  <text class="q" x="777" y="168">"two"</text>
+  <text class="s" x="777" y="198">Leave a message:</text>
+  <text class="q" x="777" y="220">"message for one:</text>
+  <text class="q" x="777" y="240">use SQLite"</text>
+  <text class="s" x="777" y="270">Or say:</text>
+  <text class="q" x="777" y="292">"repeat", "bye"</text>
+
+  <!-- arrows between cards -->
+  <g fill="#96470F"><path d="M250 180 l10 6 l-10 6 z"/><path d="M492 180 l10 6 l-10 6 z"/><path d="M734 180 l10 6 l-10 6 z"/></g>
+
+  <!-- delivery -->
+  <rect x="31" y="368" width="938" height="140" rx="12" fill="#D6EAD3" stroke="#B5D3B0"/>
+  <text class="h" x="55" y="402">Where your message goes</text>
+  <circle cx="61" cy="436" r="6" fill="#256B42"/>
+  <text x="77" y="441" font-size="14.5" font-weight="600" fill="#12301F">Claude Code</text>
+  <text class="s" x="260" y="441">within seconds, even when the session is idle</text>
+  <circle cx="61" cy="474" r="6" fill="#96470F"/>
+  <text x="77" y="479" font-size="14.5" font-weight="600" fill="#12301F">Codex CLI, Gemini CLI</text>
+  <text class="s" x="260" y="479">when the agent finishes its turn, or with your next prompt there</text>
+</svg>
