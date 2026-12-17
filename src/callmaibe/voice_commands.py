@@ -14,6 +14,11 @@ Rules:
   ``NAME_THRESHOLD``; an exact match always wins; otherwise a runner-up within ``AMBIGUITY``
   of the best (and itself over the threshold) makes the name ambiguous, so no match.
 - "no thanks" is "no" (not bye); the lobby treats a top-level "no" as bye anyway.
+
+While the caller talks to an agent, only `escape()` is checked: "reception", "another agent",
+"take me back" and the like, or "switch to three" (an explicit switch word, then a target).
+Whole short utterances only, so "go back to the previous version" and a plain "two" reach the
+agent.
 """
 
 import re
@@ -173,6 +178,39 @@ def _pick(words: list[str], sessions: Sequence[tuple[int, str]]) -> int | None:
         if number is not None:
             return number
     return _match_name("".join(rest), sessions)
+
+
+_BACK = re.compile(
+    r"(?:(?:okay|ok|um|uh|so|hey|actually|now|please|can you|could you|can i|could i"
+    r"|i want to|i wanna|id like to|let me|lets) )*"
+    r"(?:(?:(?:go|take me|bring me|put me|get me) )?back(?: to)?(?: the)?"
+    r" (?:reception|main menu|menu|list|lobby|start|agents|operator)"
+    r"|(?:the )?(?:reception|main menu|menu|lobby|operator)"
+    r"|(?:take|bring|get) me back"
+    r"|(?:(?:talk|speak) to |switch to |connect me to |go to )?"
+    r"(?:another|a different|the other|other|a new) (?:agent|agents|session|sessions|one)"
+    r"|(?:(?:talk|speak) to )?(?:someone|somebody) else|who else(?: is there)?"
+    r"|(?:switch|change) (?:agents?|sessions?)|check (?:on )?the others"
+    r")(?: please| now| thanks| thank you)?"
+)
+_SWITCH_PREFIXES = (("switch", "to"), ("talk", "to"), ("speak", "to"), ("connect", "me", "to"),
+                    ("put", "me", "through", "to"), ("take", "me", "to"))
+ESCAPE_MAX_WORDS = 8
+
+
+def escape(text: str, sessions: Sequence[tuple[int, str]]) -> Command | None:
+    """While on a call with an agent: Command("reception"), Command("pick", n), or None (the
+    words are for the agent)."""
+    words = _words(text)
+    if not words or len(words) > ESCAPE_MAX_WORDS:
+        return None
+    if _BACK.fullmatch(" ".join(words)):
+        return Command("reception")
+    i = 1 if words[:1] == ["please"] else 0
+    if any(tuple(words[i : i + len(p)]) == p for p in _SWITCH_PREFIXES) and (
+            number := _pick(words, sessions)) is not None:
+        return Command("pick", number)
+    return None
 
 
 def parse(text: str, sessions: Sequence[tuple[int, str]]) -> Command:

@@ -82,6 +82,7 @@ class Registry:
         self._lock = threading.Lock()
         self._agents: dict[str, Agent] = {}
         self._waiters: dict[str, threading.Event] = {}   # key -> the newest listener
+        self._rings: dict[str, str] = {}                 # key -> a doorbell for its listener
         self._load()
 
     # ------------------------------------------------------------------ hook events
@@ -94,6 +95,7 @@ class Registry:
             if ev.kind == "end":
                 if (w := self._waiters.pop(key, None)) is not None:
                     w.set()                      # its listener gets nothing
+                self._rings.pop(key, None)
                 if a is not None:
                     del self._agents[key]
                     if a.inbox:
@@ -176,6 +178,13 @@ class Registry:
                     return None
                 a = self._agents.get(key)
                 left = end - time.monotonic()
+                if key in self._rings:
+                    del self._waiters[key]
+                    note = self._rings.pop(key)
+                    if a is not None and alive():
+                        self._set(a, WORKING, self._clock())
+                        return note
+                    return None                  # a ring never waits for later
                 if a is not None and a.inbox and alive():
                     del self._waiters[key]
                     text = delivery(a.inbox)
@@ -190,6 +199,16 @@ class Registry:
                     return None
                 me.clear()
             me.wait(left)
+
+    def ring(self, key: str, note: str) -> bool:
+        """Hand `note` (the doorbell) to the session's waiting listener now; False if none
+        waits. Never queued: a ring nobody hears is dropped."""
+        with self._lock:
+            if (w := self._waiters.get(key)) is None:
+                return False
+            self._rings[key] = note
+            w.set()
+            return True
 
     def listening(self, key: str) -> bool:
         with self._lock:

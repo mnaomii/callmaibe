@@ -241,3 +241,18 @@ def test_attribute_tags_are_not_the_topic_either(reg):
 def test_name_is_the_last_folder_whatever_the_slashes(reg, cwd):
     reg.on_event(ev("start", cwd=cwd), "Claude Code")
     assert reg.snapshot()[0].name == "callmaibe"
+
+
+def test_ring_goes_to_the_listener_and_never_waits(reg):
+    reg.on_event(ev("stop"), "Claude Code")
+    assert not reg.ring("claude:s1", "pick up")              # nobody listens: dropped
+    reg.leave(1, "a message")
+    lst = listener(reg)
+    lst["thread"].join(5)
+    assert '"a message"' in lst["text"]
+    lst = listener(reg)
+    wait_listening(reg)
+    assert reg.ring("claude:s1", "pick up")
+    lst["thread"].join(5)
+    assert lst["text"] == "pick up"
+    assert reg.listen("claude:s1", timeout=0.05) is None     # not delivered twice
