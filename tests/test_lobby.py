@@ -109,6 +109,24 @@ def test_pin_briefing_message_and_bye(world):
     assert '"run the tests again"' in text
 
 
+def test_message_for_a_listening_agent_goes_right_away(world):
+    w = world
+    agents(w.reg)
+    got = []
+    t = threading.Thread(target=lambda: got.append(w.reg.listen("claude:a", timeout=10)))
+    t.start()
+    assert until(lambda: w.reg.listening("claude:a"))
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1, keys=PIN + "#")
+    me.after(2, "Message for one: run the tests again.")
+    me.after(3, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert "Got it, for api: run the tests again. It gets it right away." in w.tts.texts[2]
+    t.join(5)
+    assert '"run the tests again"' in got[0]
+
+
 def test_pick_then_message_for_a_waiting_agent(world):
     w = world
     agents(w.reg)

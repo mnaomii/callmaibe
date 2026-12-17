@@ -15,12 +15,15 @@ from . import setup
 URL_MARK = "/v1/hooks/"
 CMD_MARK = "hook --harness"
 
-# harness -> (config path relative to home, [(event, matcher, kind)]); kind "http" or "command"
+# harness -> (config path relative to home, [(event, matcher, kinds)]); kinds "+"-joined:
+# "http", "command", or "listen" (Claude Code's background hook that wakes the session
+# when a phone message comes; it starts again after each turn).
 _EVENTS = {
     "claude": (".claude/settings.json", [
-        ("SessionStart", None, "command"), ("UserPromptSubmit", None, "http"),
+        ("SessionStart", None, "command+listen"), ("UserPromptSubmit", None, "http"),
         ("PreToolUse", "AskUserQuestion", "http"), ("PostToolUse", None, "http"),
-        ("Notification", None, "http"), ("Stop", None, "http"), ("SessionEnd", None, "http")]),
+        ("Notification", None, "http"), ("Stop", None, "http+listen"),
+        ("SessionEnd", None, "http")]),
     "codex": (".codex/hooks.json", [
         ("SessionStart", None, "command"), ("UserPromptSubmit", None, "command"),
         ("PostToolUse", None, "command"), ("PermissionRequest", None, "command"),
@@ -49,6 +52,9 @@ def _has_ours(group) -> bool:
 
 
 def _hook(harness: str, event: str, kind: str, port: int, exe: str) -> dict:
+    if kind == "listen":
+        return {"type": "command", "command": f"{exe} {CMD_MARK} {harness} --listen",
+                "async": True, "asyncRewake": True, "timeout": 86400}
     if kind == "http":
         return {"type": "http", "url": f"http://127.0.0.1:{port}{URL_MARK}{harness}", "timeout": 5}
     # SessionEnd hooks get about a second; Gemini counts milliseconds, the others seconds.
@@ -91,22 +97,23 @@ def install(harness: str, *, home: Path | None = None, port: int = 47823,
     if not isinstance(hooks, dict):
         return [f"! {path}: 'hooks' is not an object; left untouched"]
     lines, changed = [], False
-    for event, matcher, kind in _spec(harness)[1]:
-        ours = _hook(harness, event, kind, port, exe)
+    for event, matcher, kinds in _spec(harness)[1]:
+        ours = [_hook(harness, event, k, port, exe) for k in kinds.split("+")]
         groups = hooks.setdefault(event, [])
         if not isinstance(groups, list):
             lines.append(f"! {path}: hooks.{event} is not a list; skipped")
             continue
         for g in groups:
             if _has_ours(g):
-                new = [ours if _is_ours(h) else h for h in g["hooks"]]
+                i = next(i for i, h in enumerate(g["hooks"]) if _is_ours(h))
+                new = g["hooks"][:i] + ours + [h for h in g["hooks"][i:] if not _is_ours(h)]
                 if new != g["hooks"]:
                     g["hooks"] = new
                     lines.append(f"updated {event}")
                     changed = True
                 break
         else:
-            groups.append(({"matcher": matcher} if matcher else {}) | {"hooks": [ours]})
+            groups.append(({"matcher": matcher} if matcher else {}) | {"hooks": ours})
             lines.append(f"added {event}" + (f" (matcher {matcher})" if matcher else ""))
             changed = True
     if not changed:

@@ -2,15 +2,18 @@
 
 Each hook event (see harnesses/) updates one session, keyed by the harness's own session
 id. A session keeps a stable number for as long as it lives. Messages left by phone wait
-in the session's inbox and go out at the end of the agent's turn (it then keeps going) or
-with the next prompt. Not after a tool call: text there sits next to the tool's output,
-and the model rightly treats it as untrusted (checked with Claude Code, 2026-11-02).
+in the session's inbox. A listener (Claude Code's background hook, `hook --listen`) takes
+them at once, even mid-turn or while the session is idle. Otherwise they go out at the end
+of the agent's turn (it then keeps going) or with the next prompt. Not after a tool call:
+text there sits next to the tool's output, and the model rightly treats it as untrusted
+(checked with Claude Code, 2026-11-02).
 State survives a daemon restart in <home>/agents.json.
 """
 
 import json
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import asdict, dataclass, field, fields
@@ -25,6 +28,8 @@ log = logging.getLogger(__name__)
 TTL_S = 24 * 3600            # a session with no events for this long is gone
 MAX_SESSIONS = 50
 MAX_TEXT = 400               # stored prompt / question / last-message length
+LISTEN_S = 23 * 3600         # a listener waits this long; its hook timeout is 24 h
+INJECTED = re.compile(r"<[a-z][\w-]*>")   # harness text as the prompt, e.g. <task-notification>
 
 WORKING, NEEDS_YOU, DONE, READY = "working", "needs_you", "done", "ready"
 DELIVER_AT = ("prompt", "stop")  # hook events whose text the agent takes as the user's
@@ -76,6 +81,7 @@ class Registry:
         self._clock = clock
         self._lock = threading.Lock()
         self._agents: dict[str, Agent] = {}
+        self._waiters: dict[str, threading.Event] = {}   # key -> the newest listener
         self._load()
 
     # ------------------------------------------------------------------ hook events
@@ -86,6 +92,8 @@ class Registry:
         with self._lock:
             a = self._agents.get(key)
             if ev.kind == "end":
+                if (w := self._waiters.pop(key, None)) is not None:
+                    w.set()                      # its listener gets nothing
                 if a is not None:
                     del self._agents[key]
                     if a.inbox:
@@ -135,7 +143,9 @@ class Registry:
             case "prompt":
                 if ev.prompt.lower().startswith(("/call", "/callmaibe:call")):
                     return                       # our own switch, handled by the /call hook
-                a.prompt, a.need, a.last = _clip(ev.prompt), "", ""
+                if not INJECTED.match(ev.prompt):    # not the user's words: keep the topic
+                    a.prompt = _clip(ev.prompt)
+                a.need, a.last = "", ""
                 self._set(a, WORKING, now)
             case "tool" | "ask" if not ev.needs_you:
                 a.need = ""
@@ -146,6 +156,44 @@ class Registry:
             case "stop":
                 a.last, a.need = _clip(ev.last_message), ""
                 self._set(a, DONE, now)
+
+    def listen(self, key: str, timeout: float = LISTEN_S, alive=lambda: True) -> str | None:
+        """Wait for messages to session `key` ("claude:<session id>") and take them.
+
+        The newest listener of a session wins: an older one gets None at once (a new one
+        starts every turn). None also on timeout or session end. `alive()` says the
+        listener still waits; a dead one leaves the messages for the end-of-turn hooks.
+        """
+        me = threading.Event()
+        with self._lock:
+            if (old := self._waiters.get(key)) is not None:
+                old.set()
+            self._waiters[key] = me
+        end = time.monotonic() + timeout
+        while True:
+            with self._lock:
+                if self._waiters.get(key) is not me:
+                    return None
+                a = self._agents.get(key)
+                left = end - time.monotonic()
+                if a is not None and a.inbox and alive():
+                    del self._waiters[key]
+                    text = delivery(a.inbox)
+                    log.info("session %s: delivering %d message(s) to its listener",
+                             a.number, len(a.inbox))
+                    a.inbox = []
+                    self._set(a, WORKING, self._clock())   # it wakes up / takes it now
+                    self._save()
+                    return text
+                if left <= 0 or (a is not None and a.inbox):   # timed out, or it is gone
+                    del self._waiters[key]
+                    return None
+                me.clear()
+            me.wait(left)
+
+    def listening(self, key: str) -> bool:
+        with self._lock:
+            return key in self._waiters
 
     # ------------------------------------------------------------------ the phone side
     def snapshot(self) -> list[Agent]:
@@ -164,6 +212,8 @@ class Registry:
                 return None
             a.inbox.append({"text": text, "at": datetime.now().strftime("%H:%M")})
             self._save()
+            if (w := self._waiters.get(a.key)) is not None:
+                w.set()
             log.info("session %s: message left by phone", number)
             return Agent(**{**asdict(a), "inbox": list(a.inbox)})
 

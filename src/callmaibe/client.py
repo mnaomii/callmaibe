@@ -68,6 +68,10 @@ class DaemonClient:
         except DaemonError:
             return False
 
+    def listen(self, harness: str, payload: dict) -> dict:
+        """Long-poll for phone messages to this hook payload's session: {"text"} or {}."""
+        return self._req("POST", f"/v1/listen/{harness}", payload, timeout=None)
+
     def sessions(self) -> dict:
         return self._req("GET", "/v1/sessions", timeout=3)
 

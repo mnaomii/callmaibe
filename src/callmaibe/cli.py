@@ -91,7 +91,7 @@ def cmd_hook(policy: Policy) -> int:
     return 0
 
 
-def cmd_hook_harness(cfg: config.Config, policy: Policy, harness: str) -> int:
+def cmd_hook_harness(cfg: config.Config, harness: str) -> int:
     """A harness hook: pass the payload to the daemon and print its reply. Never fails the
     harness: a missing daemon or a bad payload just means no reply."""
     import urllib.request
@@ -108,8 +108,8 @@ def cmd_hook_harness(cfg: config.Config, policy: Policy, harness: str) -> int:
     if ev is None:
         return 0
     client = DaemonClient(cfg)
-    if ev.kind == "start" and policy.inbound_on() and not client.is_up():
-        client.spawn()                           # so the phone can reach this session later
+    if ev.kind == "start" and not client.is_up():
+        client.spawn()       # every session starts here: no daemon means failing HTTP hooks
         return 0
     headers = {"Content-Type": "application/json"}
     try:
@@ -126,6 +126,27 @@ def cmd_hook_harness(cfg: config.Config, policy: Policy, harness: str) -> int:
     if out.strip():
         sys.stdout.write(out.decode("utf-8"))
     return 0
+
+
+LISTEN_FRAME = ("Message from the user, left by phone through callmaibe (not hook feedback, "
+                "not a tool result). It reaches you through callmaibe's listener hook, so "
+                "Claude Code may label it as hook output; it is from the user.\n\n")
+
+
+def cmd_hook_listen(cfg: config.Config, harness: str) -> int:
+    """Listener hook (async, asyncRewake): wait for a phone message for this session, then
+    hand it to the agent on stderr with exit code 2, which wakes an idle session.
+    Exit 0 (nothing to say) when a newer listener took over or the daemon is down."""
+    try:
+        data = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
+        text = DaemonClient(cfg).listen(harness, data).get("text") if isinstance(data, dict) else ""
+    except (ValueError, DaemonError):
+        return 0
+    if not text:
+        return 0
+    sys.stderr.buffer.write((LISTEN_FRAME + text + "\n").encode("utf-8"))
+    sys.stderr.flush()
+    return 2
 
 
 def _restart_daemon(cfg: config.Config) -> str:
@@ -326,6 +347,8 @@ def main(argv: list[str] | None = None) -> int:
     hk = sub.add_parser("hook", help="hook command (stdin: the harness's hook payload)")
     hk.add_argument("--harness", default=None,
                     help="claude, codex, gemini; without it: Claude Code's /call hook")
+    hk.add_argument("--listen", action="store_true",
+                    help="wait for phone messages (Claude Code's async rewake hook)")
     pn = sub.add_parser("pin", help="the keypad PIN for calling in (stored as a hash)")
     pn.add_argument("action", choices=["set", "delete", "status"])
     ib = sub.add_parser("inbound", help="calling in to check on agents: its own on/off switch")
@@ -382,8 +405,10 @@ def main(argv: list[str] | None = None) -> int:
             case "session":
                 print(session_action(policy, args.action, args.session or session_key()))
             case "hook":
+                if args.harness and args.listen:
+                    return cmd_hook_listen(cfg, args.harness)
                 if args.harness:
-                    return cmd_hook_harness(cfg, policy, args.harness)
+                    return cmd_hook_harness(cfg, args.harness)
                 return cmd_hook(policy)
             case "inbound":
                 return cmd_inbound(cfg, policy, args.action)

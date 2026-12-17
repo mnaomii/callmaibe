@@ -1,6 +1,7 @@
 # Inbound calls: phone in to check on your agents
 
-Status: S1 and M1 built (calling in, PIN, briefing, messages). Live connect is M2. Local only, not committed.
+Status: S1 and M1 built (calling in, PIN, briefing, messages), plus the Claude Code listener
+(messages arrive within seconds, idle sessions wake). Live connect is M2.
 Research date: 2026-11-02. Facts marked (unverified) come from secondary sources.
 
 ## Goal
@@ -77,7 +78,7 @@ You:   Yes. Switch to one.
 
 | Harness | Notice a busy session (hook) | End-of-turn "keep going" | Wake idle / API | Live status |
 |---|---|---|---|---|
-| Claude Code | PostToolUse `additionalContext` | Stop `decision: block` | inbox pipe/socket (message format undocumented); channels (dev flag every launch) | `claude agents --json` |
+| Claude Code | PostToolUse `additionalContext` | Stop `decision: block` | async command hook with `asyncRewake` (documented; used by the listener); inbox pipe/socket (message format undocumented); channels (dev flag every launch) | `claude agents --json` |
 | Codex CLI | PostToolUse `additionalContext` | Stop `decision: block` | app-server `turn/start` / `turn/steer`, only if the TUI runs `--remote` on an app-server (experimental) | app-server `thread/status/changed` |
 | Gemini CLI | AfterTool `additionalContext` | AfterAgent `deny` + reason | none official | hooks |
 | Copilot CLI | postToolUse `additionalContext` | agentStop `block` | SDK server mode (unverified) | hooks |
@@ -153,6 +154,9 @@ your terminal, so it is opt-in.
   - Claude Code posts there directly with an HTTP hook, so no process starts per tool call.
     Codex and Gemini CLI use `callmaibe hook --harness X`, which forwards stdin.
   - `GET /v1/sessions` is the snapshot (with the token).
+  - `POST /v1/listen/{harness}` is the listener's long-poll (same localhost checks as the
+    hook endpoint). It answers `{"text": ...}` when a message comes, or `{}` when a newer
+    listener of the same session took over, the session ended, or 23 hours passed.
   - The rest of the table is for M2.
 
 ### Harness adapters
@@ -181,8 +185,10 @@ your terminal, so it is opt-in.
 
 ### When you pick session N
 
-M1 takes messages only. A message is handed over at the agent's **end of turn** (the Stop
-hook makes it continue with the message) or with **your next prompt** there. Not after a
+M1 takes messages only. **Claude Code** gets them **right away** through its listener (see
+"Waking Claude Code with a background hook"), busy or idle. Otherwise, and for Codex and
+Gemini CLI, a message is handed over at the agent's **end of turn** (the Stop hook makes it
+continue with the message) or with **your next prompt** there. Not after a
 tool call: a check with Claude Code (2026-11-02) showed the model reads text added there as
 part of the tool's output, and it rightly ignored it as untrusted ("That came from the tool
 output, not from you"). The same text at end of turn or with the prompt was followed. The
@@ -342,6 +348,57 @@ Notes:
   (Python start-up), so the HTTP hook matters for Claude Code. Codex and Gemini still pay it
   on every tool call.
 
+### Waking Claude Code with a background hook (experiments, 2026-11-02)
+
+Claude Code documents async command hooks with `"asyncRewake": true`. The hook runs in the
+background, and when it exits with code 2 its stderr reaches Claude at once, even when the
+session is idle. Checked with headless sessions (`claude -p`, stream-json input), haiku and
+sonnet:
+
+| Check | Result |
+|---|---|
+| Message mid-turn, during a 15 s command | taken as "your latest message" and followed |
+| Message to an idle session | it woke up by itself and followed it |
+| Time limit | enforced (a 15 s limit kills a 30 s wait); `"timeout": 86400` is accepted |
+| Re-arming | a woken turn fires UserPromptSubmit, then Stop, so a new listener starts |
+| Wording | 9 of 9 woken sessions followed a harmless request, with any of three wordings |
+| Real actions (prototype) | idle: woke and wrote `idle.txt`. Busy in `sleep 20`: wrote `busy.txt` mid-turn |
+| Framing | Claude sees it as "Stop hook" feedback. Asked who sent it, it once said "the harness's stop hook, not you" |
+
+The prototype: a listener hook on SessionStart and Stop reads its `session_id`, long-polls
+the daemon, and exits 2 with the message.
+
+- **Listeners pile up**: one per turn, each waiting up to its timeout. The daemon must keep
+  only the newest waiter per session and answer the older ones with nothing (exit 0).
+- **Not checked yet**: what the interactive terminal shows when a session wakes, and what
+  happens while a permission dialog is open.
+- **This gives Claude Code tier A with documented hooks only**: messages within seconds,
+  idle sessions woken, and so the M2 doorbell for idle sessions too. Codex and Gemini keep
+  end-of-turn delivery until an equivalent shows up.
+
+Built (2026-12-17):
+
+- `callmaibe hooks install` adds `callmaibe hook --harness claude --listen` on SessionStart
+  and Stop (`"async": true, "asyncRewake": true, "timeout": 86400`) next to the HTTP hooks.
+  Run it again to add the listener to an older install.
+- The listener posts its hook payload to `POST /v1/listen/claude` and waits. The daemon
+  keeps only the newest listener per session; older ones get `{}` and exit 0.
+- A message goes to the waiting listener at once. With no listener it waits in the inbox
+  for the next listener, the Stop hook or the next prompt, whichever comes first. The inbox
+  is emptied under one lock, so a message goes out once. If the listener's connection is
+  already closed (its process died), the message stays in the inbox.
+- The listener prints the message on stderr and exits 2. The text starts by saying it is a
+  message the user left by phone through callmaibe, not hook feedback.
+- The woken turn's UserPromptSubmit prompt is the harness's `<task-notification>` text.
+  Prompts that start with a tag like that don't replace the session's topic.
+- Headless check (`claude -p`, haiku, a test daemon): an idle session woke 7-9 s after the
+  message, wrote `idle.txt`, and when asked who sent it said "You sent this request by phone
+  through callmaibe".
+- The SessionStart hook starts the daemon when it is down, so the HTTP hooks don't fail on
+  every tool call.
+- **Still not checked**: what the interactive terminal shows on wake, and a message while a
+  permission dialog is open (the lobby still says "after you answer there" for that case).
+
 ## Compatibility and testing
 
 - **Feature detection over version pins**: check the hook payload fields, env vars and API
@@ -399,6 +456,6 @@ Decided (2026-11-02):
 - **Kill switch**: `callmaibe off` blocks outbound only; inbound has its own switch.
 
 - **Documented interfaces only** (decided after S1): no Claude inbox message format and no
-  transcript titles. Claude Code is tier B: hooks deliver to a busy session, and an idle one
-  keeps the message for your next prompt. S2 is deferred. A wake adapter can come back later
+  transcript titles. Claude Code was tier B until the listener (documented async hooks)
+  made it tier A for messages. S2 is deferred. A wake adapter can come back later
   as an opt-in, off by default.

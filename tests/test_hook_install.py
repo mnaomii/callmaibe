@@ -26,10 +26,12 @@ def test_install_empty_and_idempotent(tmp_path, h):
 def test_claude_shape(tmp_path):
     hi.install("claude", home=tmp_path, port=1234, exe="cm")
     hooks = read(tmp_path, "claude")["hooks"]
+    listen = {"type": "command", "command": "cm hook --harness claude --listen",
+              "async": True, "asyncRewake": True, "timeout": 86400}
     assert hooks["SessionStart"] == [{"hooks": [
-        {"type": "command", "command": "cm hook --harness claude", "timeout": 10}]}]
-    assert hooks["Stop"][0]["hooks"][0] == {
-        "type": "http", "url": "http://127.0.0.1:1234/v1/hooks/claude", "timeout": 5}
+        {"type": "command", "command": "cm hook --harness claude", "timeout": 10}, listen]}]
+    assert hooks["Stop"] == [{"hooks": [
+        {"type": "http", "url": "http://127.0.0.1:1234/v1/hooks/claude", "timeout": 5}, listen]}]
     assert hooks["PreToolUse"][0]["matcher"] == "AskUserQuestion"
     assert set(hooks) == {"SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse",
                           "Notification", "Stop", "SessionEnd"}
@@ -102,3 +104,14 @@ def test_bad_json_left_alone(tmp_path):
 def test_unknown_harness(tmp_path):
     with pytest.raises(ValueError):
         hi.install("nope", home=tmp_path)
+
+
+def test_reinstall_adds_the_listener_to_an_older_install(tmp_path):
+    p = tmp_path / SETTINGS["claude"]
+    p.parent.mkdir(parents=True)
+    mine = {"type": "command", "command": "echo hi"}
+    old = {"type": "http", "url": "http://127.0.0.1:47823/v1/hooks/claude", "timeout": 5}
+    p.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [old, mine]}]}}))
+    assert "updated Stop" in hi.install("claude", home=tmp_path)
+    stop = read(tmp_path, "claude")["hooks"]["Stop"][0]["hooks"]
+    assert stop[0] == old and stop[1]["command"].endswith("--listen") and stop[2] == mine
