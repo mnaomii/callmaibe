@@ -271,3 +271,233 @@ def test_audio_media_port_round_trip(home):
     finally:
         tel._exec(lambda: (src._release(), dst._release()))
         tel.stop()
+
+
+# --------------------------------------------------------------------------- inbound calls
+ROBOT = "robot@127.0.0.1"
+
+
+@pytest.fixture
+def robot(home):
+    """Our backend taking calls, plus robot callers in the same Endpoint, on 127.0.0.1.
+
+    robot.dial() calls our account like a softphone would: INVITE with an SDP offer,
+    SRTP-SDES by default, ICE host candidates, then audio and keypad presses.
+    """
+    import random
+
+    import pjsua2 as pj
+
+    from callmaibe.telephony.pjsua2 import _PjCall
+
+    port = random.randint(40000, 59000)
+    cfg = Config()
+    cfg.account.uri = f"sip:callmaibe@127.0.0.1:{port}"
+    cfg.account.transport = "udp"
+    cfg.account.stun = []
+    tel = Pjsua2Telephony(cfg, port=port)
+    tel.start(reg_wait_s=0)
+    accounts = []
+
+    class Robot:
+        def dial(self, name="robot", srtp=pj.PJMEDIA_SRTP_MANDATORY, avpf=False) -> Pjsua2Call:
+            call = Pjsua2Call(tel)
+
+            def do():
+                ac = pj.AccountConfig()
+                ac.idUri = f"sip:{name}@127.0.0.1:{port}"
+                ac.mediaConfig.srtpUse = srtp
+                ac.mediaConfig.srtpSecureSignaling = 0     # plain UDP signalling in this test
+                ac.natConfig.iceEnabled = True
+                if avpf:                                   # offer RTP/SAVPF, as some softphones do
+                    fb = ac.mediaConfig.rtcpFbConfig
+                    fb.dontUseAvpf = False
+                    cap = pj.RtcpFbCap()
+                    cap.codecId, cap.type = "*", pj.PJMEDIA_RTCP_FB_NACK
+                    caps = pj.RtcpFbCapVector()
+                    caps.append(cap)
+                    fb.caps = caps
+                acc = pj.Account()
+                acc.create(ac)
+                accounts.append(acc)
+                pc = _PjCall(acc, call)
+                call._pj = pc
+                tel._calls.add(call)
+                pc.makeCall(f"sip:callmaibe@127.0.0.1:{port}", pj.CallOpParam(True))
+
+            tel._exec(do)
+            return call
+
+        def press(self, call: Pjsua2Call, digits: str, method: int = pj.PJSUA_DTMF_METHOD_RFC2833):
+            def do():
+                prm = pj.CallSendDtmfParam()
+                prm.digits = digits
+                prm.method = method
+                call._pj.sendDtmf(prm)
+
+            tel._exec(do)
+
+    yield tel, Robot()
+    tel._exec(lambda: ([a.shutdown() for a in accounts], accounts.clear()))
+    tel.stop()
+
+
+def wait_ended(call, timeout_s=5.0):
+    from callmaibe.telephony.base import CallState
+
+    deadline = time.monotonic() + timeout_s
+    while call.state is not CallState.ENDED and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return call.state
+
+
+def hear(call, seconds) -> bytes:
+    got = bytearray()
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        f = call.read(0.02)
+        if f:
+            got += f
+    return bytes(got)
+
+
+def test_inbound_is_refused_as_busy_until_enabled(robot):
+    from callmaibe.telephony.base import CallState, EndReason
+
+    tel, rb = robot
+    call = rb.dial()
+    assert wait_ended(call) is CallState.ENDED
+    assert call.end_reason is EndReason.BUSY, call.end_detail
+    assert tel.wait_incoming(0.2) is None
+
+
+def test_inbound_unknown_caller_is_refused_before_ringing(robot):
+    from callmaibe.telephony.base import CallState
+
+    tel, rb = robot
+    tel.set_inbound(lambda who: who == ROBOT)
+    call = rb.dial(name="stranger")
+    assert wait_ended(call) is CallState.ENDED
+    assert call.end_detail.startswith("403"), call.end_detail
+    assert tel.wait_incoming(0.2) is None
+    log = (paths.logs_dir() / "pjsip.log").read_text(errors="replace")
+    assert "180 Ringing" not in log
+
+
+@pytest.mark.parametrize("method", ["rfc4733", "sip_info"])
+def test_inbound_answer_hello_and_keypad(robot, caplog, method):
+    import logging
+
+    import pjsua2 as pj
+
+    from callmaibe.telephony.base import CallState, EndReason
+
+    caplog.set_level(logging.INFO, logger="callmaibe")
+    tel, rb = robot
+    tel.set_inbound(lambda who: who == ROBOT)
+    out = rb.dial()
+    call = tel.wait_incoming(5)
+    assert call is not None and call.incoming
+    assert call.caller == ROBOT
+    assert call.state is CallState.RINGING
+    deadline = time.monotonic() + 3
+    while out.state is not CallState.RINGING and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert out.state is CallState.RINGING            # the caller hears ringback
+
+    call.answer()
+    assert call.wait_answered(5) is CallState.ACTIVE
+    assert out.wait_answered(5) is CallState.ACTIVE
+    call.play(sine(1.0))                             # the "hello"
+    assert rms(hear(out, 1.5)) > 1000, "the caller did not hear us"
+    assert "RTP_SAVP" in caplog.text                 # SRTP, as with outgoing calls
+
+    m = {"rfc4733": pj.PJSUA_DTMF_METHOD_RFC2833, "sip_info": pj.PJSUA_DTMF_METHOD_SIP_INFO}
+    rb.press(out, "1234#", m[method])
+    got = "".join(d for d in iter(lambda: call.read_dtmf(5), "#") if d is not None)
+    assert got == "1234"
+    assert call.read_dtmf(0.5) is None               # each press arrives once
+
+    out.hangup()
+    assert wait_ended(call) is CallState.ENDED
+    assert call.end_reason is EndReason.REMOTE_HANGUP
+    assert call.read_dtmf(0.1) is None
+
+
+def test_inbound_caller_gives_up_before_we_answer(robot):
+    from callmaibe.telephony.base import CallState, EndReason
+
+    tel, rb = robot
+    tel.set_inbound(lambda who: True)
+    out = rb.dial()
+    call = tel.wait_incoming(5)
+    assert call is not None
+    out.hangup()
+    assert wait_ended(call) is CallState.ENDED
+    assert call.end_reason is EndReason.REMOTE_HANGUP
+    call.answer()                                    # too late: a no-op, not an error
+    assert call.state is CallState.ENDED
+
+
+def test_inbound_ended_calls_are_skipped_by_wait_incoming(robot):
+    from callmaibe.telephony.base import CallState
+
+    tel, rb = robot
+    tel.set_inbound(lambda who: True)
+    first = rb.dial()
+    deadline = time.monotonic() + 3
+    while first.state is not CallState.RINGING and time.monotonic() < deadline:
+        time.sleep(0.02)
+    first.hangup()
+    time.sleep(0.5)
+    rb.dial(name="robot2")
+    call = tel.wait_incoming(5)
+    assert call is not None and call.caller == "robot2@127.0.0.1"
+    call.reject()
+
+
+@pytest.mark.parametrize("code,reason", [(603, "declined"), (486, "busy")])
+def test_inbound_reject_tells_the_caller(robot, code, reason):
+    from callmaibe.telephony.base import CallState, EndReason
+
+    tel, rb = robot
+    tel.set_inbound(lambda who: True)
+    out = rb.dial()
+    call = tel.wait_incoming(5)
+    call.reject(code)
+    assert call.end_reason is EndReason.LOCAL_HANGUP
+    assert wait_ended(out) is CallState.ENDED
+    assert str(out.end_reason) == reason, out.end_detail
+
+
+def test_inbound_accepts_an_avpf_offer(robot):
+    from callmaibe.telephony.base import CallState
+
+    tel, rb = robot
+    tel.set_inbound(lambda who: True)
+    out = rb.dial(avpf=True)
+    call = tel.wait_incoming(5)
+    assert call is not None
+    call.answer()
+    assert call.wait_answered(5) is CallState.ACTIVE
+    call.play(sine(1.0))
+    assert rms(hear(out, 1.5)) > 1000
+    log = (paths.logs_dir() / "pjsip.log").read_text(errors="replace")
+    assert "RTP/SAVPF" in log
+
+
+@pytest.mark.parametrize("srtp", ["OPTIONAL", "DISABLED"])
+def test_inbound_offer_without_mandatory_srtp_is_refused(robot, srtp):
+    # media.encryption = "srtp" stays mandatory for inbound calls. pjsua answers 488
+    # before onIncomingCall, so the call never rings. OPTIONAL offers RTP/AVP with
+    # a=crypto (best-effort SRTP), DISABLED plain RTP/AVP.
+    import pjsua2 as pj
+
+    from callmaibe.telephony.base import CallState
+
+    tel, rb = robot
+    tel.set_inbound(lambda who: True)
+    out = rb.dial(srtp=getattr(pj, f"PJMEDIA_SRTP_{srtp}"))
+    assert wait_ended(out) is CallState.ENDED
+    assert out.end_detail.startswith("488"), out.end_detail
+    assert tel.wait_incoming(0.2) is None
