@@ -239,6 +239,12 @@ def test_short_strips_markup_and_cuts():
     assert short("see https://x.org/a and ```code``` here", 10) == "see and here"
 
 
+def test_short_says_paths_by_their_last_name():
+    assert short(r"open C:\Users\nao\Desktop\etc\callmaibe now", 10) == "open callmaibe now"
+    assert short("edit src/callmaibe/lobby.py and /home/me/x", 10) == "edit lobby.py and x"
+    assert short("yes/no and/or C:\\Users", 10) == "yes/no and/or Users"
+
+
 def test_ago():
     assert [ago(s) for s in (10, 60, 150, 3600, 7300, 90000, 200000)] == [
         "just now", "1 minute ago", "2 minutes ago", "an hour ago", "2 hours ago",

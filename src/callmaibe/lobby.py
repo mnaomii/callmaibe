@@ -37,6 +37,9 @@ _WORDS = ("zero one two three four five six seven eight nine ten eleven twelve t
           "fourteen fifteen sixteen seventeen eighteen nineteen twenty").split()
 
 
+_PATH = re.compile(r"\b[A-Za-z]:(?:[\\/][\w.~-]*)+|[\w.~-]*(?:[\\/][\w.~-]*){2,}")
+
+
 def say_number(n: int) -> str:
     return _WORDS[n] if 0 <= n < len(_WORDS) else str(n)
 
@@ -57,6 +60,7 @@ def short(text: str, words: int) -> str:
     """The first sentence of `text`, at most `words` words, without markdown or code."""
     text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
     text = re.sub(r"https?://\S+|[`*_#>|\[\]]", " ", text)
+    text = _PATH.sub(lambda m: re.split(r"[\\/]", m.group().rstrip("\\/"))[-1], text)  # said by name
     text = " ".join(text.split())
     first = re.split(r"(?<=[.!?])\s", text, maxsplit=1)[0]
     cut = first.split()
