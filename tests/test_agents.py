@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from callmaibe.agents import DONE, NEEDS_YOU, READY, TTL_S, WORKING, Registry
+from callmaibe.agents import DONE, KEEP_ENDED_S, NEEDS_YOU, READY, TTL_S, WORKING, Registry
 from callmaibe.harnesses import Event, load
 
 FIX = Path(__file__).parent / "fixtures" / "hooks"
@@ -260,3 +260,21 @@ def test_ring_waits_for_the_next_listener_until_taken_back(reg):
     assert reg.ring("claude:s1", "pick up")
     reg.unring("claude:s1")                                  # the caller gave up
     assert reg.listen("claude:s1", timeout=0.05) is None
+
+
+def test_messages_wait_for_a_resumed_session(reg, tmp_path):
+    reg.on_event(ev("prompt", prompt="x"), "Claude Code")
+    reg.leave(1, "keep me")
+    reg.on_event(ev("end"), "Claude Code")                   # /exit, then claude --resume
+    assert reg.snapshot() == []
+    again = Registry(tmp_path / "agents.json", clock=reg.clock)   # survives a daemon restart
+    lst = listener(again)                                    # its SessionStart listener...
+    wait_listening(again)
+    again.on_event(ev("start"), "Claude Code")               # ...and the event, either order
+    lst["thread"].join(5)
+    assert '"keep me"' in lst["text"]
+    again.leave(1, "and me")
+    again.on_event(ev("end"), "Claude Code")
+    reg.clock.t += KEEP_ENDED_S + 1                          # too late
+    again.on_event(ev("start"), "Claude Code")
+    assert again.snapshot()[0].inbox == []

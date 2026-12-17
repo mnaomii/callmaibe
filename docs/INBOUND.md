@@ -394,6 +394,11 @@ Built (2026-12-17):
   Run it again to add the listener to an older install.
 - The listener posts its hook payload to `POST /v1/listen/claude` and waits. The daemon
   keeps only the newest listener per session; older ones get `{}` and exit 0.
+- When the daemon is away (a restart, or it isn't up yet), the listener tries again after
+  1, 2, 4 and 8 s, then every 10 s, instead of exiting, so messages arrive at once again
+  after a restart. It gives up only on an HTTP error or after the hook's 24 h.
+- A session that ends with messages it hasn't got keeps them for an hour: when it comes back
+  with the same session id (`claude --resume`), they go to its first listener or hook.
 - A message goes to the waiting listener at once. With no listener it waits in the inbox
   for the next listener, the Stop hook or the next prompt, whichever comes first. The inbox
   is emptied under one lock, so a message goes out once. If the listener's connection is
@@ -482,6 +487,8 @@ and a pickup while a permission dialog is open.
 | "Just ... another test." became two messages | a dictated message ended at the usual 0.9 s pause | 2 s for dictation |
 | Star mid-sentence let the agent finish | `cut()` was undone by `live()` before the running turn saw it | `cut()` waits for that turn to end |
 | Two sessions both "callmaibe" | the name is the folder | same names also say their topic |
+| After the two daemon restarts that day, messages waited for the next turn instead of arriving at once | a listener exited 0 when the daemon went away, so the session had none until its next Stop hook | the listener retries until the daemon is back |
+| A message was lost when a session was restarted with `claude --resume` | SessionEnd dropped the session and its inbox | undelivered messages wait an hour for the same session id |
 
 ### Call waiting (built 2026-12-17)
 

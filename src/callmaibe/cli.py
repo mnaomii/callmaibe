@@ -133,15 +133,38 @@ LISTEN_FRAME = ("Message from the user, left by phone through callmaibe (not hoo
                 "Claude Code may label it as hook output; it is from the user.\n\n")
 
 
-def cmd_hook_listen(cfg: config.Config, harness: str) -> int:
+LISTEN_TIMEOUT_S = 86400        # the listener hook's own timeout (hook_install)
+LISTEN_RETRY_MAX_S = 10         # longest wait between tries while the daemon is away
+
+
+def cmd_hook_listen(cfg: config.Config, harness: str, sleep=time.sleep) -> int:
     """Listener hook (async, asyncRewake): wait for a phone message for this session, then
     hand it to the agent on stderr with exit code 2, which wakes an idle session.
-    Exit 0 (nothing to say) when a newer listener took over or the daemon is down."""
+    Exit 0 (nothing to say) when a newer listener took over or the session ended. While the
+    daemon is away (a restart), it tries again, 1 s, 2 s, ... up to every 10 s, so delivery
+    resumes by itself."""
+    import urllib.error
+
     try:
         data = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
-        text = DaemonClient(cfg).listen(harness, data).get("text") if isinstance(data, dict) else ""
-    except (ValueError, DaemonError):
+    except ValueError:
         return 0
+    if not isinstance(data, dict):
+        return 0
+    client = DaemonClient(cfg)
+    # ponytail: the budget counts the retry waits only; Claude Code kills the hook at its
+    # own timeout anyway, this just stops a listener whose daemon never comes back.
+    left, wait = float(LISTEN_TIMEOUT_S), 1.0
+    while True:
+        try:
+            text = client.listen(harness, data).get("text")
+            break
+        except DaemonError as e:
+            if isinstance(e.__cause__, urllib.error.HTTPError) or wait > left:
+                return 0                         # refused (not a restart), or out of time
+        sleep(wait)
+        left -= wait
+        wait = min(wait * 2, LISTEN_RETRY_MAX_S)
     if not text:
         return 0
     sys.stderr.buffer.write((LISTEN_FRAME + text + "\n").encode("utf-8"))

@@ -165,13 +165,37 @@ def test_listen_endpoint_and_command(daemon, monkeypatch, capsys):
     assert got == [(200, b"{}")]
 
 
-def test_listen_command_is_quiet_when_the_daemon_is_down(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("CALLMAIBE_HOME", str(tmp_path))
-    cfg = Config()
-    cfg.daemon.port = 9
+def test_listener_waits_out_a_daemon_restart(daemon, monkeypatch, capsys):
+    post, reg, cfg, _ = daemon
+    post("/v1/hooks/claude", payload("claude", "Stop"))
+    reg.leave(1, "check the build")
+    real, tries, waits = cli.DaemonClient.listen, [], []
+
+    def restarting(self, harness, data):
+        tries.append(1)
+        if len(tries) <= 5:                                      # the daemon is away
+            raise cli.DaemonError("daemon unreachable") from ConnectionRefusedError()
+        return real(self, harness, data)
+    monkeypatch.setattr(cli.DaemonClient, "listen", restarting)
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(
         json.dumps(payload("claude", "Stop")).encode())))
-    assert cli.cmd_hook_listen(cfg, "claude") == 0
+    assert cli.cmd_hook_listen(cfg, "claude", sleep=waits.append) == 2
+    assert waits == [1, 2, 4, 8, 10]
+    assert '"check the build"' in capsys.readouterr().err
+
+
+def test_listener_gives_up_when_refused_or_out_of_time(daemon, monkeypatch, capsys):
+    _, _, cfg, _ = daemon
+    stdin = json.dumps(payload("claude", "Stop")).encode()
+    waits = []
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(stdin)))
+    assert cli.cmd_hook_listen(cfg, "nope", sleep=waits.append) == 0     # HTTP 404: no retry
+    assert waits == []
+    cfg.daemon.port = 9                                          # never comes back
+    monkeypatch.setattr(cli, "LISTEN_TIMEOUT_S", 30)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(stdin)))
+    assert cli.cmd_hook_listen(cfg, "claude", sleep=waits.append) == 0
+    assert waits == [1, 2, 4, 8, 10]
     assert capsys.readouterr().err == ""
 
 

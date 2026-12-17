@@ -1,5 +1,6 @@
 """Stdlib HTTP client for the daemon, plus detached auto-start."""
 
+import http.client
 import json
 import subprocess
 import sys
@@ -37,8 +38,8 @@ class DaemonClient:
                 return json.loads(r.read())
         except urllib.error.HTTPError as e:
             raise DaemonError(f"daemon returned HTTP {e.code}: {e.read()[:200]!r}") from e
-        except (urllib.error.URLError, OSError) as e:
-            raise DaemonError(f"daemon unreachable: {e}") from e
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+            raise DaemonError(f"daemon unreachable: {e}") from e     # also: it went away mid-reply
 
     def health(self) -> dict:
         return self._req("GET", "/health", auth=False, timeout=3)
