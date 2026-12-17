@@ -25,10 +25,14 @@ SPEED = 20
 class RecordingTTS(FakeTTS):
     def __init__(self):
         self.texts: list[str] = []
+        self.made = 0                    # prompts whose audio is all queued on the call
 
     def synthesize(self, text):
         self.texts.append(text)
-        yield from super().synthesize(text)
+        try:
+            yield from super().synthesize(text)
+        finally:
+            self.made += 1
 
 
 @pytest.fixture
@@ -72,7 +76,9 @@ class Caller:
         self.call, self.tts, self.stt = call, tts, stt
 
     def after(self, n_prompts: int, reply: str | None = None, keys: str = "") -> None:
-        assert until(lambda: len(self.tts.texts) >= n_prompts and not self.call.playing()), \
+        # all of prompt n queued, then played: speech before that would fall in its barge-in
+        # grace and be lost
+        assert until(lambda: self.tts.made >= n_prompts and not self.call.playing()), \
             f"prompt {n_prompts} never finished: {self.tts.texts}"
         if keys:
             self.call.press(keys)
