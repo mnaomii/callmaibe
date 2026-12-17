@@ -590,3 +590,27 @@ def test_backchannel_gives_time_to_go_on(cfg, go_on):
             assert f.asked == ["bc"]                    # a "yeah" they didn't talk past: no ack
     finally:
         mgr.close()
+
+
+def test_cut_ends_a_turn_but_not_the_call(make):
+    mgr, tel, _ = make("ok", incoming=[0.5, speech(0.3)])
+    r = mgr.start(SHORT)
+    call = tel.last_call
+    threading.Timer(0.3, mgr.cut, args=(r.call_id,)).start()
+    r2 = mgr.say(r.call_id, LONG * 20)
+    assert r2.status is Status.TRANSFERRED
+    assert call.state is CallState.ACTIVE and len(call.played) < call.queued_bytes
+    assert mgr.live(r.call_id, None)                    # back to the menu: cut is cleared
+    assert mgr.say(r.call_id, SHORT, expect_reply=False).status is Status.IN_CALL
+
+
+def test_live_call_reports_speech_and_never_idles_out(make, cfg):
+    cfg.conversation.idle_hangup_s = 0.3
+    mgr, tel, _ = make("ok", "reception", incoming=[0.5, speech(0.3), 1.0, speech(0.3)])
+    r = mgr.start(SHORT)
+    heard = []
+    assert mgr.live(r.call_id, heard.append, cue_only=True)
+    assert wait_for(lambda: heard == ["reception"])
+    time.sleep(0.6)
+    assert tel.last_call.state is CallState.ACTIVE
+    assert not mgr.live("deadbeef", None)

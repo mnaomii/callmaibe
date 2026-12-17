@@ -1,6 +1,6 @@
 import pytest
 
-from callmaibe.voice_commands import Command, parse
+from callmaibe.voice_commands import Command, escape, parse
 
 SESSIONS = [(1, "callmaibe"), (2, "thesis"), (3, "api tests")]
 
@@ -157,3 +157,27 @@ def test_no_sessions() -> None:
     assert parse("thesis", []) == Command("unknown")
     assert parse("two", []) == Command("pick", 2)
     assert parse("bye", []) == Command("bye")
+
+
+@pytest.mark.parametrize(("text", "want"), [
+    ("Reception.", Command("reception")),
+    ("Back to reception, please.", Command("reception")),
+    ("Take me back.", Command("reception")),
+    ("Go back to the menu.", Command("reception")),
+    ("back to the list", Command("reception")),
+    ("Another agent.", Command("reception")),
+    ("Let me talk to another agent.", Command("reception")),
+    ("Someone else.", Command("reception")),
+    ("Okay, switch agents.", Command("reception")),
+    ("Switch to three.", Command("pick", 3)),
+    ("Talk to thesis.", Command("pick", 2)),
+    ("Please connect me to one.", Command("pick", 1)),
+    ("Two.", None),
+    ("Select two.", None),
+    ("Go back to the previous version.", None),
+    ("Go back.", None),
+    ("Switch to log scale.", None),
+    ("Yes, and then send the reception email to another agent of ours.", None),
+])
+def test_escape(text: str, want: Command | None) -> None:
+    assert escape(text, SESSIONS) == want
