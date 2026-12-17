@@ -5,6 +5,8 @@ import json
 import logging
 import os
 import secrets
+import select
+import socket
 import sys
 import threading
 import time
@@ -86,6 +88,15 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
         text = registry.on_event(ev, mapping.label)
         return mapping.render(ev.kind, text) if text else None
 
+    def do_listen(harness: str, payload: dict, alive) -> str | None:
+        """A listener hook (Claude Code, async + asyncRewake) waits here for phone messages."""
+        from . import harnesses
+
+        ev = harnesses.load(harness).event(payload)
+        if registry is None or ev is None:
+            return None
+        return registry.listen(f"{harness}:{ev.session_id}", alive=alive)
+
     def sessions() -> dict:
         now = time.time()
         out = []
@@ -131,6 +142,15 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
             return (ctype == "application/json" and "Origin" not in self.headers
                     and self.headers.get("Host", "") in hosts)
 
+        def _alive(self) -> bool:
+            """The client still waits for our reply: a closed socket reads as EOF."""
+            try:
+                if not select.select([self.connection], [], [], 0)[0]:
+                    return True
+                return self.connection.recv(1, socket.MSG_PEEK) != b""
+            except OSError:
+                return False
+
         def _send_empty(self) -> None:
             self.send_response(200)
             self.send_header("Content-Length", "0")
@@ -168,15 +188,19 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
 
         def do_POST(self) -> None:
             url = urlparse(self.path)
-            if url.path.startswith("/v1/hooks/"):
+            if url.path.startswith(("/v1/hooks/", "/v1/listen/")):
                 if not (self._authed() or self._local_json()):
                     return self._send(401, {"error": "unauthorized"})
                 try:
                     body = self._body()
                 except (ValueError, TypeError) as e:
                     return self._send(400, {"error": f"bad request: {e!r}"})
+                kind, _, harness = url.path.removeprefix("/v1/").partition("/")
                 try:
-                    out = do_hook(url.path.removeprefix("/v1/hooks/"), body)
+                    if kind == "listen":
+                        text = do_listen(harness, body, self._alive)
+                        return self._send(200, {"text": text} if text else {})
+                    out = do_hook(harness, body)
                 except ValueError as e:
                     return self._send(404, {"error": str(e)})
                 except Exception:

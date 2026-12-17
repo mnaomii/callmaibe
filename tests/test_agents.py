@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -149,6 +151,71 @@ def test_real_payloads(reg, harness, name, state):
     assert a.state == state
     if state == NEEDS_YOU:
         assert a.need or harness == "codex"      # Codex may send no description
+
+
+def listener(reg, key="claude:s1", **kw):
+    """Start reg.listen on a thread; returns a dict that gets the result under "text"."""
+    out = {}
+    t = threading.Thread(target=lambda: out.update(text=reg.listen(key, **kw)), daemon=True)
+    t.start()
+    out["thread"] = t
+    return out
+
+
+def wait_listening(reg, key="claude:s1"):
+    for _ in range(200):
+        if reg.listening(key):
+            return
+        time.sleep(0.01)
+    raise AssertionError("no listener")
+
+
+def test_listener_takes_the_message_at_once_and_only_once(reg):
+    reg.on_event(ev("stop"), "Claude Code")                  # idle
+    lst = listener(reg)
+    wait_listening(reg)
+    reg.leave(1, "wake up")
+    lst["thread"].join(5)
+    assert '"wake up"' in lst["text"]
+    assert reg.snapshot()[0].state == WORKING and reg.snapshot()[0].inbox == []
+    assert not reg.listening("claude:s1")
+    assert reg.on_event(ev("stop"), "Claude Code") is None    # not delivered twice
+
+
+def test_newest_listener_wins(reg):
+    reg.on_event(ev("start"), "Claude Code")
+    old = listener(reg)
+    wait_listening(reg)
+    new = listener(reg)
+    old["thread"].join(5)
+    assert old["text"] is None and not old["thread"].is_alive()
+    reg.leave(1, "hi")
+    new["thread"].join(5)
+    assert '"hi"' in new["text"]
+
+
+def test_waiting_message_goes_to_a_new_listener(reg):
+    reg.on_event(ev("prompt", prompt="x"), "Claude Code")
+    reg.leave(1, "queued")
+    assert '"queued"' in reg.listen("claude:s1", timeout=1)
+
+
+def test_dead_listener_leaves_the_message_for_the_hooks(reg):
+    reg.on_event(ev("prompt", prompt="x"), "Claude Code")
+    reg.leave(1, "keep me")
+    assert reg.listen("claude:s1", timeout=1, alive=lambda: False) is None
+    assert not reg.listening("claude:s1")
+    assert '"keep me"' in reg.on_event(ev("stop"), "Claude Code")
+
+
+def test_listener_times_out_and_ends_with_the_session(reg):
+    reg.on_event(ev("start"), "Claude Code")
+    assert reg.listen("claude:s1", timeout=0.05) is None
+    lst = listener(reg)
+    wait_listening(reg)
+    reg.on_event(ev("end"), "Claude Code")
+    lst["thread"].join(5)
+    assert lst["text"] is None
 
 
 def test_harness_injected_prompt_is_not_the_topic(reg):

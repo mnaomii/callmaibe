@@ -2,8 +2,8 @@
 
 The lobby is daemon code, no LLM: it drives the call through CallManager like an agent
 would (say/end), so barge-in and "can you hear me?" work the same. Agent sessions come
-from their hooks (agents.Registry); a message left here reaches the agent at its next
-hook event that can carry text. Talking to an agent live comes later (M2).
+from their hooks (agents.Registry); a message left here reaches the agent right away when
+its listener waits (Claude Code), else at its next hook event that can carry text. Talking to an agent live comes later (M2).
 
     lobby = Lobby(tel, mgr, registry, policy, cfg)
     lobby.start()            # answers allowed callers on a background thread
@@ -99,11 +99,13 @@ def detail(a: Agent, now: float) -> str:
     return f"{head} {body}"
 
 
-def when_delivered(a: Agent) -> str:
-    if a.state == WORKING:
-        return "It gets it when it finishes what it's doing."
+def when_delivered(a: Agent, listening: bool = False) -> str:
     if a.state == NEEDS_YOU:
         return "It's waiting for you in the terminal, so it gets it after you answer there."
+    if listening:
+        return "It gets it right away."
+    if a.state == WORKING:
+        return "It gets it when it finishes what it's doing."
     return "It gets it the next time you type there."
 
 
@@ -314,10 +316,11 @@ class Lobby:
             tries += 1
             if not text and tries >= MAX_SILENCES:
                 return "Okay, no message. Say a number, or bye."
+        listening = self._reg.listening(a.key)
         left = self._reg.leave(a.number, text)
         if left is None:
             return f"{a.name} has just ended, so I couldn't leave it. Say a number, or bye."
-        return (f"Got it, for {a.name}: {full_stop(text)} {when_delivered(left)} "
+        return (f"Got it, for {a.name}: {full_stop(text)} {when_delivered(left, listening)} "
                 "Anything else? Say a number, or bye.")
 
 

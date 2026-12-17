@@ -3,6 +3,7 @@
 import io
 import json
 import threading
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -138,6 +139,40 @@ def test_hook_command_is_silent_when_the_daemon_is_down(tmp_path, monkeypatch, c
     assert capsys.readouterr().out == ""
     monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"not json")))
     assert cli.cmd_hook_harness(cfg, "claude") == 0
+
+
+def test_listen_endpoint_and_command(daemon, monkeypatch, capsys):
+    post, reg, cfg, _ = daemon
+    post("/v1/hooks/claude", payload("claude", "Stop"))
+    reg.leave(1, "check the build")
+    raw = json.dumps(payload("claude", "Stop")).encode()
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(raw)))
+    assert cli.cmd_hook_listen(cfg, "claude") == 2
+    err = capsys.readouterr().err
+    assert "left by phone through callmaibe" in err and '"check the build"' in err
+    assert post("/v1/hooks/claude", payload("claude", "Stop")) == (200, b"")   # once
+    assert post("/v1/listen/claude", payload("claude", "Stop"),
+                {"Origin": "https://evil.example"})[0] == 401
+    got = []
+    t = threading.Thread(target=lambda: got.append(post("/v1/listen/claude",
+                                                        payload("claude", "Stop"))))
+    t.start()
+    key = "claude:" + payload("claude", "Stop")["session_id"]
+    while not reg.listening(key):
+        time.sleep(0.01)
+    post("/v1/hooks/claude", payload("claude", "SessionEnd"))     # the listener gets nothing
+    t.join(5)
+    assert got == [(200, b"{}")]
+
+
+def test_listen_command_is_quiet_when_the_daemon_is_down(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("CALLMAIBE_HOME", str(tmp_path))
+    cfg = Config()
+    cfg.daemon.port = 9
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(
+        json.dumps(payload("claude", "Stop")).encode())))
+    assert cli.cmd_hook_listen(cfg, "claude") == 0
+    assert capsys.readouterr().err == ""
 
 
 def test_session_start_starts_a_missing_daemon(tmp_path, monkeypatch):
