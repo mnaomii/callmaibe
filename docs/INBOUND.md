@@ -459,6 +459,24 @@ Checked:
 
 Not checked yet: a real call, and a pickup while a permission dialog is open.
 
+### Call waiting (built 2026-12-17)
+
+- While you are on a call you made, an agent's `call_start` doesn't dial: it waits (up to
+  `ring_timeout_s`). The phone says "Thesis wants to talk to you. Say switch, or later." at
+  the next menu prompt, or between turns while you talk with another agent (never while
+  someone speaks).
+- **Switch**: the current agent's next call gets `transferred`; you hear "Putting you
+  through to thesis." and then the waiting agent's `call_start` message. Its `call_start`
+  returns your reply, and it goes on with `call_say` as on any call.
+- **Later**, anything else, no answer in time, or a hang-up: its `call_start` returns
+  `line_busy` with "the user ... was told you want to talk". The briefing then starts with
+  "Thesis wanted to talk to you." for 30 minutes.
+- The name: the MCP server sends its folder with `call_start`; the phone uses the name of the
+  session in that folder, else the folder name.
+- Several waiting: first in, first asked ("..., and one more").
+- Not built: the race where an agent dials you at the moment you call in (both calls go
+  ahead; yours gets 486 busy, as before).
+
 ## Compatibility and testing
 
 - **Feature detection over version pins**: check the hook payload fields, env vars and API
@@ -502,8 +520,8 @@ The Claude-only spots to generalize:
 | S1 spike | answer an inbound SIP call, play a hello, read keypad digits. **Local part done**, see S1 results | me | **one test call** |
 | S2 spike | wake adapters: Claude inbox format, OpenCode `prompt_async`. **Deferred**: documented interfaces only | me | none |
 | M1 | hook mapping (Claude Code, Codex, Gemini) + sessions + lobby + inbound + PIN + messages. **Built**, see M1 results | subagents: hook mappings, installer and fixtures; command parser; fake telephony. Me: the rest | a test call |
-| M2 | live connect: `call_pickup`, legs, back to reception. **Built for Claude Code**, see M2 results; call waiting next | me + a subagent for tests | a test call |
-| M3 | Copilot, Cursor, OpenCode, Kiro packages; `callmaibe doctor`; call waiting | subagents | none |
+| M2 | live connect: `call_pickup`, legs, back to reception, call waiting. **Built for Claude Code**, see M2 results | me + a subagent for tests | a test call |
+| M3 | Copilot, Cursor, OpenCode, Kiro packages; `callmaibe doctor` | subagents | none |
 | Later | operator mode, `pty` wake, SIP trunk / WebRTC backends | | decisions |
 
 ## Decisions

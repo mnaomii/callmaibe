@@ -25,10 +25,14 @@ SPEED = 20
 class RecordingTTS(FakeTTS):
     def __init__(self):
         self.texts: list[str] = []
+        self.made = 0                    # prompts whose audio is all queued on the call
 
     def synthesize(self, text):
         self.texts.append(text)
-        yield from super().synthesize(text)
+        try:
+            yield from super().synthesize(text)
+        finally:
+            self.made += 1
 
 
 @pytest.fixture
@@ -72,7 +76,9 @@ class Caller:
         self.call, self.tts, self.stt = call, tts, stt
 
     def after(self, n_prompts: int, reply: str | None = None, keys: str = "") -> None:
-        assert until(lambda: len(self.tts.texts) >= n_prompts and not self.call.playing()), \
+        # all of prompt n queued, then played: speech before that would fall in its barge-in
+        # grace and be lost
+        assert until(lambda: self.tts.made >= n_prompts and not self.call.playing()), \
             f"prompt {n_prompts} never finished: {self.tts.texts}"
         if keys:
             self.call.press(keys)
@@ -408,3 +414,80 @@ def test_hang_up_while_talking(world):
     call.remote_hangup()
     assert until(lambda: r) and r[0]["status"] == "ended_by_user"
     assert until(lambda: w.mgr.active() is None)
+
+
+# ---------------------------------------------------------------- call waiting
+def wish(w, session, message, cwd) -> list:
+    out = []
+    threading.Thread(target=lambda: out.append(w.lobby.call_waiting(session, message, cwd)),
+                     daemon=True).start()
+    assert until(lambda: w.lobby._wishes or out)
+    return out
+
+
+def test_an_agent_calling_while_you_are_at_reception(world):
+    w = world
+    agents(w.reg)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1)
+    res = wish(w, "mcp-c", "Hi, the build is green. Merge it?", "C:\\w\\api")
+    call.press(PIN + "#")
+    me.after(2, "Switch.")
+    me.after(4, "Yes, merge it.")
+    assert until(lambda: res) and res[0]["status"] == "in_call"
+    assert res[0]["user_said"] == "Yes, merge it."
+    assert w.tts.texts[1:4] == ["api wants to talk to you. Say switch, or later.",
+                                "Putting you through to api.", "Hi, the build is green. Merge it?"]
+    r = w.lobby.turn(res[0]["call_id"], "mcp-c", "Merging now. Bye.", ending=True)
+    assert r["status"] == "ended"
+    me.after(6, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[5].startswith("You're back at reception. Two agents")
+
+
+def test_later_and_the_briefing_mentions_it(world):
+    w = world
+    agents(w.reg)
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1)
+    res = wish(w, "mcp-c", "Can we talk?", "/w/thesis")
+    call.press(PIN + "#")
+    me.after(2, "Later.")
+    assert until(lambda: res) and res[0]["status"] == "line_busy"
+    assert "was told you want to talk" in res[0]["reason"]
+    me.after(3, "Who else?")
+    me.after(4, "Bye.")
+    assert until(lambda: call.state is CallState.ENDED)
+    assert w.tts.texts[2].startswith("Okay, later. Two agents are running.")
+    assert w.tts.texts[3].startswith("thesis wanted to talk to you. Two agents are running.")
+
+
+def test_an_agent_calling_while_you_talk_to_another(world):
+    w = world
+    ag, call, me = connected(w)
+    res = wish(w, "mcp-b", "Thesis here. The chart is ready.", "/w/thesis")
+    me.after(5, "Switch.")
+    assert w.tts.texts[4] == "thesis wants to talk to you. Say switch, or later."
+    me.after(7, "Looks good.")
+    assert until(lambda: res) and res[0]["user_said"] == "Looks good."
+    assert w.tts.texts[5:7] == ["Putting you through to thesis.", "Thesis here. The chart is ready."]
+    assert w.lobby.turn(ag.cid, ag.session, "Still there?")["status"] == "transferred"
+    call.remote_hangup()
+
+
+def test_unanswered_and_hung_up_wishes_get_line_busy(world):
+    w = world
+    w.cfg.conversation.ring_timeout_s = 0.2
+    call = w.tel.ring("sip:me@example.org")
+    me = Caller(call, w.tts, w.stt)
+    me.after(1)                                      # still at the PIN
+    res = wish(w, "mcp-c", "Hi.", "/w/api")
+    assert until(lambda: res) and "on the phone" in res[0]["reason"]
+    w.cfg.conversation.ring_timeout_s = 30
+    res = wish(w, "mcp-c", "Hi.", "/w/api")
+    call.remote_hangup()
+    assert until(lambda: res) and res[0]["status"] == "line_busy"
+    assert "hung up" in res[0]["reason"]
+    assert w.lobby.call_waiting("mcp-c", "Hi.", "/w/api") is None    # no call: dial as usual

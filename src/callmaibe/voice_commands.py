@@ -213,6 +213,18 @@ def escape(text: str, sessions: Sequence[tuple[int, str]]) -> Command | None:
     return None
 
 
+_TAKE = re.compile(
+    r"(?:(?:yes|yeah|ok|okay|sure)(?: please)? )?(?:switch(?: over| to (?:it|them|him|her))?"
+    r"|take it|put (?:it|them|him|her) through|go ahead|yes|yeah|yep|sure|okay|ok)"
+    r"(?: please| thanks)?"
+)
+
+
+def takes_it(text: str) -> bool:
+    """The caller's answer to "<name> wants to talk to you. Say switch, or later." is yes."""
+    return bool(_TAKE.fullmatch(" ".join(_words(text))))
+
+
 def parse(text: str, sessions: Sequence[tuple[int, str]]) -> Command:
     """Turn one transcript into a Command; see the module docstring for the rules."""
     if (message := _message(text, sessions)) is not None:

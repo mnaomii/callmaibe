@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import os
 from collections.abc import Callable
 
 from mcp.server.mcpserver import Context
@@ -24,6 +25,8 @@ STATUSES = """Result has `status`:
   Keep working; don't call them about it.
 - unavailable: calling is off, snoozed or in quiet hours (`reason`). Do NOT retry and do not
   ask the user to enable it; write your summary in the terminal instead.
+- line_busy with a `reason` saying the user was told: they are on the phone with someone else
+  and know you want to talk. Keep working; they can reach you from the phone menu.
 - declined, no_answer, busy, line_busy: nobody picked up. Do not retry; write the summary in the
   terminal.
 - not_found, error: stop calling and write the summary in the terminal."""
@@ -65,7 +68,7 @@ async def _run(ctx: Context, fn: Callable[[DaemonClient], dict], ensure: bool = 
           "one question. Only works if the user has turned calling on for this session. "
           f"`topic` is an optional short label. {STYLE}\n{STATUSES}")
 async def call_start(message: str, ctx: Context, topic: str | None = None) -> dict:
-    return await _run(ctx, lambda c: c.start(session_key(), message, topic))
+    return await _run(ctx, lambda c: c.start(session_key(), message, topic, os.getcwd()))
 
 
 @mcp.tool(description="Speak `message` on the active call and (if expect_reply) wait for the "

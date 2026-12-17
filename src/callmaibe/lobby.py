@@ -12,6 +12,13 @@ to this menu, without the PIN again, by saying "reception" or the like (voice_co
 escape), by pressing star, when the agent calls call_end, or when the agent never picks up
 (PICKUP_S) or stays quiet too long (BUSY_S).
 
+Call waiting: an agent that calls call_start while the user is on this call waits
+(call_waiting()) instead of dialing. At the next prompt, or between its turns when talking
+with another agent, the phone says "<name> wants to talk to you. Say switch, or later."
+Switch puts the user through to it, and its call_start goes on as that call; later (or
+silence for ring_timeout_s, or a hang-up) gives it line_busy, and the briefing mentions it
+for WANTED_S.
+
     lobby = Lobby(tel, mgr, registry, policy, cfg)
     lobby.start()            # answers allowed callers on a background thread
     lobby.stop()
@@ -31,7 +38,7 @@ from .config import Config
 from .policy import Policy
 from .status import Status, TurnResult
 from .telephony.base import Call, CallState, Telephony, address
-from .voice_commands import Command, escape, parse
+from .voice_commands import Command, escape, parse, takes_it
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +53,7 @@ DOORBELL = ("The user is on the phone right now and wants to talk with you. Pick
             "call_say; call_end hands them back to the phone menu.")
 LEFT = "The user went back to the phone menu and may come back. Keep working."
 BACK = "You're back at reception. "
+WANTED_S = 30 * 60           # how long the briefing says an agent wanted to talk to you
 _ENDED = {Status.ENDED, Status.ENDED_BY_USER, Status.ERROR, Status.NOT_FOUND}
 _CANCEL = {"cancel", "back", "go back", "never mind", "nevermind", "no", "nothing", "undo",
            "take it back", "delete it", "forget it"}
@@ -156,6 +164,21 @@ class _Leg:
             self.done.set()
 
 
+@dataclass
+class _Wish:
+    """An agent's call_start while the user is on the phone."""
+    session: str
+    name: str
+    message: str
+    answer: str = ""                 # "switch", "later" or "gone"
+    leg: _Leg | None = None          # switch: the leg it talks on
+    decided: threading.Event = field(default_factory=threading.Event)
+
+
+def _folder(path: str) -> str:
+    return re.split(r"[\\/]", path.rstrip("/\\"))[-1]
+
+
 def _result(status: Status, cid: str = "", reason: str = "") -> dict:
     return TurnResult(status, call_id=cid, reason=reason).to_dict()
 
@@ -170,6 +193,9 @@ class Lobby:
         self._lock = threading.Lock()
         self._leg: _Leg | None = None
         self._old: set[str] = set()      # codes and "call-id session"s of legs that ended
+        self._cid: str | None = None     # the call the user made, while it lasts
+        self._wishes: list[_Wish] = []   # agents waiting to talk, oldest first
+        self._wanted: dict[str, float] = {}   # name -> when it wanted to talk and couldn't
 
     # ------------------------------------------------------------------ who may call
     def allowed(self) -> set[str]:
@@ -228,6 +254,8 @@ class Lobby:
                 call.reject(486)                         # we are on another call
             log.info("inbound call from %s: line busy", call.caller)
             return
+        with self._lock:
+            self._cid = cid
         try:
             pin = self._cfg.inbound.require_pin
             if pin and not self._pin(cid, call):
@@ -238,6 +266,11 @@ class Lobby:
         except Exception:
             log.exception("call-in menu failed")
         finally:
+            with self._lock:
+                self._cid = None
+                left, self._wishes = self._wishes, []
+            for w in left:
+                self._decline(w, "gone")
             if (active := self._mgr.active()) and active["call_id"] == cid:
                 self._mgr.end(cid)
 
@@ -297,6 +330,9 @@ class Lobby:
         """The briefing to say, and the agent it is about when there is only one."""
         agents = self._reg.snapshot()
         now = self._clock()
+        with self._lock:
+            greet += "".join(f"{name} wanted to talk to you. " for name, t in self._wanted.items()
+                             if now - t < WANTED_S)
         if not agents:
             self._bye(cid, greet + "No agents are running right now. Bye.")
         if len(agents) == 1:
@@ -310,6 +346,12 @@ class Lobby:
         talk = target is not None and self._wakeable(target)    # "yes" means talk, not message
         silences = 0
         while True:
+            if (w := self._take_wish()) is not None:
+                if self._asks(cid, w):
+                    text, target = self._connect(cid, call, self._wish_agent(w), w)
+                    talk = False
+                else:
+                    text = "Okay, later. " + text
             r = self._say(cid, text)
             heard = r.user_said.strip()
             if not heard:
@@ -361,11 +403,16 @@ class Lobby:
                     text = "Sorry, I didn't get that. Say a number, or bye."
 
     # ------------------------------------------------------------------ live talk
-    def _connect(self, cid: str, call: Call, a: Agent) -> tuple[str, Agent | None]:
-        """Put the caller through to `a` until they come back. Returns what to say next and
-        the agent it is about (for a message), like _overview()."""
+    def _connect(self, cid: str, call: Call, a: Agent,
+                 wish: _Wish | None = None) -> tuple[str, Agent | None]:
+        """Put the caller through to `a` (rung, or the waiting `wish`) until they come back.
+        Returns what to say next and the agent it is about (for a message), like _overview()."""
         while True:
-            why = self._leg_run(cid, call, a)
+            why = self._leg_run(cid, call, a, wish)
+            wish = None
+            if isinstance(why, _Wish):                   # they switched to a waiting agent
+                a, wish = self._wish_agent(why), why
+                continue
             if why == "unreachable":
                 return f"{a.name} can't come to the phone right now. Want to leave it a message?", a
             if why == "no pickup":
@@ -382,21 +429,38 @@ class Lobby:
                 return f"{BACK}There's no number {say_number(why.number or 0)}. {PROMPT}", None
             return self._overview(cid, (f"{a.name} is still busy. " if why == "busy" else "") + BACK)
 
-    def _leg_run(self, cid: str, call: Call, a: Agent) -> Command | str:
-        """Ring `a` and wait while the caller talks with it; returns why it ended."""
+    def _leg_run(self, cid: str, call: Call, a: Agent,
+                 wish: _Wish | None = None) -> Command | _Wish | str:
+        """Ring `a` (or take the waiting `wish`) and wait while the caller talks with it;
+        returns why it ended."""
         leg = _Leg(a, cid, secrets.token_hex(3))
         self._say(cid, f"Putting you through to {a.name}.", reply=False)
         while call.read_dtmf(0) is not None:            # keys pressed in the menu don't count
             pass
         with self._lock:
             self._leg = leg
+            self._wanted.pop(a.name, None)
+            if wish is not None:
+                leg.session = wish.session
+                self._old.add(f"{cid} {wish.session}")
+        heard = lambda text: self._heard(leg, text)
         try:
-            self._mgr.live(cid, lambda text: self._heard(leg, text), cue_only=True)
-            if not self._reg.ring(a.key, DOORBELL.format(code=leg.code)):
+            self._mgr.live(cid, heard, cue_only=wish is None)
+            if wish is not None:                         # its call_start goes on as this call
+                wish.leg, wish.answer = leg, "switch"
+                wish.decided.set()
+            elif not self._reg.ring(a.key, DOORBELL.format(code=leg.code)):
                 leg.end("unreachable")
-            log.info("call %s: ringing session %s", cid, a.number)
+            else:
+                log.info("call %s: ringing session %s", cid, a.number)
             start = time.monotonic()
             while not leg.done.is_set():
+                if leg.session and not leg.busy and (w := self._take_wish()) is not None:
+                    self._mgr.live(cid, None)            # the phone itself asks
+                    if self._asks(cid, w):
+                        leg.end(w)
+                        break
+                    self._mgr.live(cid, heard)
                 if call.read_dtmf(0.2) == "*":
                     leg.end("star")
                 if call.state is CallState.ENDED:
@@ -416,6 +480,62 @@ class Lobby:
             raise _Gone
         self._mgr.live(cid, None)
         return leg.why
+
+    # ------------------------------------------------------------------ call waiting
+    def call_waiting(self, session: str, message: str, cwd: str) -> dict | None:
+        """call_start while the user is on this call: wait until they take it (then it is
+        their call with this agent) or not. None when there is no such call: dial as usual."""
+        with self._lock:
+            if self._cid is None:
+                return None
+            w = _Wish(session, self._name_for(cwd), message)
+            self._wishes.append(w)
+        log.info("call %s: %s wants to talk", self._cid, w.name)
+        if not w.decided.wait(self._cfg.conversation.ring_timeout_s):
+            with self._lock:
+                if w in self._wishes:                    # not asked yet: too late now
+                    self._wishes.remove(w)
+                    self._wanted[w.name] = self._clock()
+                    w.answer = "later"
+                    w.decided.set()
+            w.decided.wait()                             # or the phone is asking right now
+        if w.answer == "switch" and w.leg is not None:
+            return self._agent_turn(w.leg, w.message, True, False)
+        why = ("the user hung up" if w.answer == "gone" else "the user is on the phone")
+        return _result(Status.LINE_BUSY, reason=f"{why} and was told you want to talk. Keep "
+                       "working; they can reach you from the phone menu.")
+
+    def _take_wish(self) -> _Wish | None:
+        with self._lock:
+            return self._wishes.pop(0) if self._wishes else None
+
+    def _asks(self, cid: str, w: _Wish) -> bool:
+        """Tell the caller `w` wants to talk; True if they take it."""
+        with self._lock:
+            more = len(self._wishes)
+        also = f", and {say_number(more)} more" if more else ""
+        r = self._say(cid, f"{w.name} wants to talk to you{also}. Say switch, or later.")
+        if takes_it(r.user_said):
+            return True
+        self._decline(w, "later")
+        return False
+
+    def _decline(self, w: _Wish, answer: str) -> None:
+        with self._lock:
+            self._wanted[w.name] = self._clock()
+        w.answer = answer
+        w.decided.set()
+
+    def _name_for(self, cwd: str) -> str:
+        folder = _folder(cwd) if cwd else ""
+        for a in self._reg.snapshot():
+            if folder and _folder(a.cwd).lower() == folder.lower():
+                return a.name
+        return folder or "An agent"
+
+    @staticmethod
+    def _wish_agent(w: _Wish) -> Agent:
+        return Agent(f"call:{w.session}", "", w.name, "", 0)
 
     def _heard(self, leg: _Leg, text: str) -> None:
         """The caller spoke while the agent works: maybe they want to leave."""
