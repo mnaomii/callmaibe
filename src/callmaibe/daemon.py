@@ -53,6 +53,11 @@ def make_server(cfg: Config, manager: Any, policy: Policy,
         allowed, reason = policy.check(session)
         if not allowed:
             return _result(Status.UNAVAILABLE, reason)
+        if lobby is not None and (waited := lobby.call_waiting(
+                session, message, body.get("cwd") or "")) is not None:
+            if waited["status"] not in _KEEP_PERMIT:    # the user is on the phone already
+                policy.consume_once(session)
+            return waited
         res = manager.start(message, body.get("topic"))
         status = Status(res.status)
         if status == Status.DECLINED:

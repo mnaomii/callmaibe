@@ -44,6 +44,9 @@ class FakeLobby:
     def ready(self):
         return False, "fake"
 
+    def call_waiting(self, session, message, cwd):
+        return {"status": "in_call", "waited": cwd} if session == "waiter" else None
+
     def pickup(self, code, session, message):
         return {"status": "in_call", "call_id": "in1", "picked": [code, session, message]}
 
@@ -191,3 +194,10 @@ def test_pickup_and_its_turns_go_to_the_lobby(env):
     _, body = call("POST", "/call/say", {"session": "other", "call_id": "in1", "message": "x"})
     assert body["status"] == "not_found"
     assert mgr.calls == []
+
+
+def test_call_start_waits_while_the_user_is_on_the_phone(env):
+    call, mgr, policy = env
+    policy.enable_session("waiter", True)
+    _, body = call("POST", "/call/start", {"session": "waiter", "message": "hi", "cwd": "/w/x"})
+    assert body == {"status": "in_call", "waited": "/w/x"} and mgr.calls == []

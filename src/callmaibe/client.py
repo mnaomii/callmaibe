@@ -46,9 +46,9 @@ class DaemonClient:
     def status(self, session: str) -> dict:
         return self._req("GET", f"/status?session={urllib.request.quote(session)}")
 
-    def start(self, session: str, message: str, topic: str | None = None) -> dict:
-        return self._req("POST", "/call/start",
-                         {"session": session, "message": message, "topic": topic}, timeout=None)
+    def start(self, session: str, message: str, topic: str | None = None, cwd: str = "") -> dict:
+        return self._req("POST", "/call/start", {"session": session, "message": message,
+                                                 "topic": topic, "cwd": cwd}, timeout=None)
 
     def say(self, session: str, call_id: str, message: str, expect_reply: bool = True) -> dict:
         return self._req("POST", "/call/say", {"session": session, "call_id": call_id,
