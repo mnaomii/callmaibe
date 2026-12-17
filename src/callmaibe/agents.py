@@ -52,6 +52,7 @@ class Agent:
     need: str = ""                   # what it waits for: its question or the notification
     last: str = ""                   # its final text of the last turn
     inbox: list[dict] = field(default_factory=list)   # [{"text", "at"}] not yet delivered
+    listener: bool = False           # has a listener hook: it listens again after each turn
 
     @property
     def name(self) -> str:
@@ -177,6 +178,9 @@ class Registry:
                 if self._waiters.get(key) is not me:
                     return None
                 a = self._agents.get(key)
+                if a is not None and not a.listener:
+                    a.listener = True
+                    self._save()
                 left = end - time.monotonic()
                 if key in self._rings:
                     del self._waiters[key]
@@ -201,14 +205,20 @@ class Registry:
             me.wait(left)
 
     def ring(self, key: str, note: str) -> bool:
-        """Hand `note` (the doorbell) to the session's waiting listener now; False if none
-        waits. Never queued: a ring nobody hears is dropped."""
+        """Hand `note` (the doorbell) to the session's listener: the waiting one now, else the
+        next one (a busy session's starts at the end of its turn). False if there is no such
+        session. The caller takes it back with unring() when they stop waiting."""
         with self._lock:
-            if (w := self._waiters.get(key)) is None:
+            if key not in self._agents:
                 return False
             self._rings[key] = note
-            w.set()
+            if (w := self._waiters.get(key)) is not None:
+                w.set()
             return True
+
+    def unring(self, key: str) -> None:
+        with self._lock:
+            self._rings.pop(key, None)
 
     def listening(self, key: str) -> bool:
         with self._lock:

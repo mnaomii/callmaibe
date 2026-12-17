@@ -58,9 +58,17 @@ You:   Yes. Switch to one.
 - Urgent first: waiting for you, then finished, then working.
 - **Stable numbers** for as long as a session lives; also names and "the one that needs me".
 - The phone itself handles "switch to...", "back", "who else", "leave a message for three:
-  ...", keypad digits and hang-up. Only short phrases that start with a command word count
+  ...", the star key and hang-up. Only short phrases that start with a command word count
   (a message may also follow filler: "another message for two", "can you tell two that"),
-  so "switch the chart to log scale" still reaches the agent.
+  so "switch the chart to log scale" still reaches the agent. A pick may be phrased
+  naturally: "I want to talk to two", "can I talk to two", "put me through to two",
+  "connect me with two". A lone "to" or "too" is two.
+- Star and the back-to-reception phrases ("take me back", "reception") work anywhere on the
+  call and are never taken as a message.
+- A dictated message ends after 2 s of silence, not the usual 0.9 s, so a pause to think
+  doesn't cut it in two.
+- Two agents with the same name (two sessions in one folder) also say their topic:
+  "One, callmaibe, about: fix the lobby tests, finished just now."
 - The briefing is daemon code, no LLM: instant, free, private.
 
 ## Capability tiers
@@ -417,9 +425,12 @@ Phone: You're back at reception. ...
 
 How it works:
 
-- **Who can be put through**: a session whose listener waits (Claude Code with the listener
-  hook) and that isn't waiting for you in the terminal. Others get "Want to leave it a
-  message?", as before.
+- **Who can be put through**: a Claude Code session with the listener hook that isn't waiting
+  for you in the terminal. When it is busy (its listener was used up by a message, or its
+  turn hasn't ended yet), the phone says "It's busy, so it may take a moment", plays the
+  thinking sound and rings it as soon as its listener comes back at the end of its turn,
+  within the 60 s pickup limit. Others (Codex, Gemini CLI, no listener hook, waiting in a
+  terminal dialog) get "Want to leave it a message?", as before.
 - **Doorbell**: the lobby rings the listener with a content-free note and a one-time code:
   "The user is on the phone right now and wants to talk with you. Pick up with the
   call_pickup tool, code a4179a, ...". The code links the MCP server to the call, so no
@@ -434,9 +445,9 @@ How it works:
 
   | How | Notes |
   |---|---|
-  | say "reception", "back to the menu", "another agent", "someone else", "take me back", ... | short phrases only (`voice_commands.escape`); "go back to the previous version" still reaches the agent |
-  | say "switch to three" / "talk to thesis" | straight on to that agent |
-  | press star | always; it cuts off the agent mid-sentence too |
+  | say "reception", "back to the menu", "another agent", "someone else", "take me back", ... | short phrases only (`voice_commands.escape`); "go back to the previous version" still reaches the agent. In the menu they are never taken as a message |
+  | say "switch to three" / "talk to thesis" / "I want to talk to two" | straight on to that agent |
+  | press star | always, in the menu too; it cuts off whatever plays, the agent mid-sentence too |
   | the agent calls `call_end` | on these calls it hands you back instead of hanging up |
   | no pickup within 60 s | "It didn't pick up. It may be busy, or waiting for you in the terminal. Want to leave it a message?" |
   | the agent silent for 5 minutes | "It is still busy. You're back at reception." |
@@ -457,7 +468,20 @@ Checked:
   the MCP server from this checkout): the idle session woke, called `call_pickup` 6 s after
   the caller said yes, answered with `call_say`, then handed back with `call_end`.
 
-Not checked yet: a real call, and a pickup while a permission dialog is open.
+Not checked yet: live talk on a real call (the first one never got put through, see below),
+and a pickup while a permission dialog is open.
+
+### Fixed after the first real call (2026-12-17)
+
+| What happened | Root cause | Fix |
+|---|---|---|
+| "Two" got "Sorry, I didn't get that" | Whisper heard "Cool." (the call ran on 8 kHz PCMU). A lone "To."/"Too." already counted as two | more ways to pick ("I want to talk to two", "talk to too"). The mis-hearing itself is not fixed: wideband audio (speex/16000 in `media.codecs`) would help Whisper most |
+| "Talk to two" offered a message instead | each delivered message uses up the listener; a new one starts only at the agent's Stop hook, a second or two after it (Python start-up) | busy sessions with a listener hook are rung when the listener comes back |
+| Star did nothing | star was read only during a live leg | a keypad thread reads star for the whole call |
+| "Take me back" became a message | escape phrases were checked only during a leg; any 3+ word reply to "Want to leave it a message?" was the message | the menu and the message prompt check escape phrases first |
+| "Just ... another test." became two messages | a dictated message ended at the usual 0.9 s pause | 2 s for dictation |
+| Star mid-sentence let the agent finish | `cut()` was undone by `live()` before the running turn saw it | `cut()` waits for that turn to end |
+| Two sessions both "callmaibe" | the name is the folder | same names also say their topic |
 
 ### Call waiting (built 2026-12-17)
 

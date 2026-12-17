@@ -243,16 +243,20 @@ def test_name_is_the_last_folder_whatever_the_slashes(reg, cwd):
     assert reg.snapshot()[0].name == "callmaibe"
 
 
-def test_ring_goes_to_the_listener_and_never_waits(reg):
+def test_ring_waits_for_the_next_listener_until_taken_back(reg):
+    assert not reg.ring("claude:s1", "pick up")              # no such session
     reg.on_event(ev("stop"), "Claude Code")
-    assert not reg.ring("claude:s1", "pick up")              # nobody listens: dropped
+    assert not reg.snapshot()[0].listener
     reg.leave(1, "a message")
     lst = listener(reg)
     lst["thread"].join(5)
-    assert '"a message"' in lst["text"]
-    lst = listener(reg)
-    wait_listening(reg)
-    assert reg.ring("claude:s1", "pick up")
+    assert '"a message"' in lst["text"]                      # the listener is used up
+    assert reg.snapshot()[0].listener and not reg.listening("claude:s1")
+    assert reg.ring("claude:s1", "pick up")                  # busy: it waits for the next one
+    lst = listener(reg)                                      # the end of its turn
     lst["thread"].join(5)
     assert lst["text"] == "pick up"
     assert reg.listen("claude:s1", timeout=0.05) is None     # not delivered twice
+    assert reg.ring("claude:s1", "pick up")
+    reg.unring("claude:s1")                                  # the caller gave up
+    assert reg.listen("claude:s1", timeout=0.05) is None
