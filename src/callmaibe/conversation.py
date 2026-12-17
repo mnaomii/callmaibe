@@ -98,10 +98,13 @@ class _Session:
     heard: Callable[[str], None] | None = None   # live: told each phrase said while the agent works
     cue_only: bool = False              # between turns: the cue sound, no spoken fillers
     cut: threading.Event = field(default_factory=threading.Event)   # cut(): end the turn now
+    log_text: bool = False              # conversation.log_transcripts: each line to the log too
 
     def note(self, who: str, text: str) -> None:
         if text:
             self.lines.append((datetime.now(), who, text))
+            if self.log_text:
+                log.info("call %s: %s: %s", self.call_id, who, text)
 
 
 def _db(det) -> str:
@@ -311,7 +314,8 @@ class CallManager:
         with self._lock:
             if self._active is not None:
                 return TurnResult(Status.LINE_BUSY, reason="another call is already active")
-            sess = _Session(uuid.uuid4().hex[:8], topic)
+            sess = _Session(uuid.uuid4().hex[:8], topic,
+                            log_text=self._cfg.conversation.log_transcripts)
             self._active = sess
         with sess.op_lock:
             try:
@@ -339,7 +343,8 @@ class CallManager:
         with self._lock:
             if self._active is not None:
                 return None
-            sess = _Session(uuid.uuid4().hex[:8], topic, lobby=True)
+            sess = _Session(uuid.uuid4().hex[:8], topic, lobby=True,
+                            log_text=self._cfg.conversation.log_transcripts)
             sess.call = call
             self._active = sess
         with sess.op_lock:

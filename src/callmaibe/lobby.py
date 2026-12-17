@@ -356,6 +356,8 @@ class Lobby:
         cmd = parse(heard, sessions)
         if cmd.kind == "unknown":                        # "take me back" is no message either
             cmd = escape(heard, sessions) or cmd
+        if self._cfg.conversation.log_transcripts:
+            log.info("call %s: menu: %r -> %s", self._cid, heard, cmd)
         return cmd
 
     def _overview(self, cid: str, greet: str = "") -> tuple[str, Agent | None]:
@@ -596,6 +598,8 @@ class Lobby:
     def _heard(self, leg: _Leg, text: str) -> None:
         """The caller spoke while the agent works: maybe they want to leave."""
         if cmd := escape(text, [(a.number, a.name) for a in self._reg.snapshot()]):
+            if self._cfg.conversation.log_transcripts:
+                log.info("call %s: on the line: %r -> %s", leg.cid, text, cmd)
             leg.end(cmd)
 
     def pickup(self, code: str, session: str, message: str) -> dict:

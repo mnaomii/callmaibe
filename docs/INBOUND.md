@@ -490,6 +490,40 @@ and a pickup while a permission dialog is open.
 | After the two daemon restarts that day, messages waited for the next turn instead of arriving at once | a listener exited 0 when the daemon went away, so the session had none until its next Stop hook | the listener retries until the daemon is back |
 | A message was lost when a session was restarted with `claude --resume` | SessionEnd dropped the session and its inbox | undelivered messages wait an hour for the same session id |
 
+To see what the phone heard on a call, turn on `conversation.log_transcripts` (off by
+default): each line said and heard, and how the menu read it, goes to `daemon.log`.
+
+### Robot call test (2026-12-17)
+
+`tests/test_robot_call.py` replays that call without the user: a robot caller (a second
+pjsua2 account on 127.0.0.1, PCMU 8 kHz like the Linphone app) keys a test PIN, speaks with
+Kokoro so Whisper mis-hears like on a real call, and presses star. The phone side is the real
+lobby, call engine and HTTP API on a temp home and another port; the agent is a scripted
+Claude Code session using the hook, listener and `call_pickup` endpoints. It never touches
+the user's daemon or SIP account and places no outside call. Run it in WSL:
+
+```
+wsl -e bash -lc 'cd /mnt/c/.../callmaibe && CALLMAIBE_HOME=/mnt/c/Users/<you>/AppData/Local/callmaibe \
+    ~/.venvs/callmaibe/bin/python -m pytest tests/test_robot_call.py -m slow -s'
+```
+
+(`CALLMAIBE_HOME` only points at the speech models.) It is marked slow, sip and network, so
+the required CI jobs skip it; the weekly external job runs it. First run, 93 s:
+
+| Robot | Whisper heard | Phone |
+|---|---|---|
+| (PIN keys) | | Two agents are running. One, api, is idle. Two, garden, is idle. ... |
+| Two. | Two. | Putting you through to garden. / (agent) Hi, it's garden. What's up? |
+| Please run the tests. | Please run the test. | (agent) Sure, running them now. Anything else? |
+| star | | You're back at reception. ... Two, garden, is working. ... |
+| Talk to two. | Talk to two. | Putting you through to garden. It's busy, so it may take a moment. / (agent, 4 s later, after its Stop hook) Hello again. The tests pass. |
+| Take me back. | Take me back. | You're back at reception. ... |
+| Message for two: hello there. | Message for 2. Hello there. | Got it, for garden: Hello there. It gets it right away. ... |
+| Bye. | Bye! | Bye. |
+
+Kokoro's "two" was heard right over PCMU, so the robot doesn't reproduce the "Cool." from the
+real call; a human voice on the Linphone app is harder.
+
 ### Call waiting (built 2026-12-17)
 
 - While you are on a call you made, an agent's `call_start` doesn't dial: it waits (up to

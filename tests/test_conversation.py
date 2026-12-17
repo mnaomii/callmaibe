@@ -606,7 +606,8 @@ def test_cut_ends_a_turn_but_not_the_call(make):
 
 def test_live_call_reports_speech_and_never_idles_out(make, cfg):
     cfg.conversation.idle_hangup_s = 0.3
-    mgr, tel, _ = make("ok", "reception", incoming=[0.5, speech(0.3), 1.0, speech(0.3)])
+    # 10 s (0.1 s real) before "reception": live() must be set by then, even on a slow runner
+    mgr, tel, _ = make("ok", "reception", incoming=[0.5, speech(0.3), 10.0, speech(0.3)])
     r = mgr.start(SHORT)
     heard = []
     assert mgr.live(r.call_id, heard.append, cue_only=True)
