@@ -57,7 +57,8 @@ You:   Yes. Switch to one.
 - Urgent first: waiting for you, then finished, then working.
 - **Stable numbers** for as long as a session lives; also names and "the one that needs me".
 - The phone itself handles "switch to...", "back", "who else", "leave a message for three:
-  ...", keypad digits and hang-up. Only short phrases that start with a command word count,
+  ...", keypad digits and hang-up. Only short phrases that start with a command word count
+  (a message may also follow filler: "another message for two", "can you tell two that"),
   so "switch the chart to log scale" still reaches the agent.
 - The briefing is daemon code, no LLM: instant, free, private.
 

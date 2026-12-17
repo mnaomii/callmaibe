@@ -2,8 +2,10 @@
 
 Rules:
 - Precedence: message > bye > repeat > pick > yes/no > unknown.
-- A message must start with a message verb ("message", "leave a message", "tell", ...) followed
-  by a resolvable target; everything after the target is the message, whatever its length.
+- A message is "message" or "tell" followed by a resolvable target; everything after the target
+  is the message, whatever its length. "message" may follow only filler words ("another message
+  for two", "I want to leave a message for two"), "tell" must start the sentence or follow a
+  request ("can you tell two that ..."), so "I read the message for two hours" is not one.
 - Every other command must match a whole short utterance (at most ``MAX_WORDS`` words). Whole
   phrases, not substrings, so "I think the second test failed" is unknown, not a pick.
 - Homophones ("to", "too", "for", "won", "tree", "free") only count as numbers when they are
@@ -36,13 +38,17 @@ _NUMBERS = {w: i for i, w in enumerate(_UNITS, 1)} | {w: i for i, w in enumerate
 _HOMOPHONES = {"to": 2, "too": 2, "for": 4, "won": 1, "tree": 3, "free": 3}
 
 _TOKEN = re.compile(r"[A-Za-z0-9'’]+")
-_MESSAGE_VERBS = (
-    ("leave", "a", "message"),
-    ("leave", "message"),
-    ("send", "a", "message"),
-    ("send", "message"),
-    ("message",),
-    ("tell",),
+# Words that may come before "message" ("another message for two", "I want to leave a message
+# for two"); anything else before it means the word is just part of a sentence.
+_FILLER = frozenset((  # noqa: SIM905
+    "can could would will you please i want wanna need like id lets let me to another one more a "
+    "an new other second next quick short also and okay ok so hey now yes yeah leave send drop "
+    "give take just"
+).split())
+# What may come before a "tell" that is not the first word ("can you tell two that ...").
+_ASK = re.compile(
+    r"(?:(?:okay|ok|so|hey|now|and|please) )*(?:(?:can|could|would|will) you(?: please)?|please"
+    r"|i (?:want|wanna|need|would like)(?: you)? to|id like to|lets|let me)"
 )
 _PICK_PREFIXES = (
     ("go", "to"),
@@ -119,7 +125,7 @@ def _resolve(words: list[str], sessions: Sequence[tuple[int, str]]) -> int | Non
 
 def _clean_message(rest: str) -> str:
     rest = re.sub(r"^[\s:,.;\-]+", "", rest)
-    rest = re.sub(r"^(?:that|to|saying)\b[\s:,.;\-]*", "", rest, flags=re.IGNORECASE)
+    rest = re.sub(r"^(?:that|to|saying|again)\b[\s:,.;\-]*", "", rest, flags=re.IGNORECASE)
     rest = rest.rstrip(" \t\n,.;!?")
     while (m := re.search(r"(?:^|[\s,;])(?:please|thanks|thank you)$", rest, re.IGNORECASE)):
         rest = rest[: m.start()].rstrip(" \t\n,.;!?")
@@ -129,12 +135,14 @@ def _clean_message(rest: str) -> str:
 def _message(text: str, sessions: Sequence[tuple[int, str]]) -> Command | None:
     tokens = list(_TOKEN.finditer(text))
     words = [t.group().lower().replace("'", "").replace("’", "") for t in tokens]
-    for verb in _MESSAGE_VERBS:
-        if tuple(words[: len(verb)]) != verb:
+    for i, verb in enumerate(words):
+        before = words[:i]
+        if verb == "message" and set(before) <= _FILLER:
+            start = i + 1 + (words[i + 1 : i + 2] in (["for"], ["to"]))
+        elif verb == "tell" and (not before or _ASK.fullmatch(" ".join(before))):
+            start = i + 1
+        else:
             continue
-        start = len(verb)
-        if verb != ("tell",) and words[start : start + 1] in (["for"], ["to"]):
-            start += 1
         while words[start : start + 1] and words[start] in _PICK_NOISE:
             start += 1
         for end in range(start + 1, min(start + 4, len(words)) + 1):
@@ -144,7 +152,6 @@ def _message(text: str, sessions: Sequence[tuple[int, str]]) -> Command | None:
                     end += 1
                 rest = text[tokens[end - 1].end() :]
                 return Command("message", number, _clean_message(rest))
-        return None
     return None
 
 

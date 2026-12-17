@@ -29,7 +29,7 @@ TTL_S = 24 * 3600            # a session with no events for this long is gone
 MAX_SESSIONS = 50
 MAX_TEXT = 400               # stored prompt / question / last-message length
 LISTEN_S = 23 * 3600         # a listener waits this long; its hook timeout is 24 h
-INJECTED = re.compile(r"<[a-z][\w-]*>")   # harness text as the prompt, e.g. <task-notification>
+INJECTED = re.compile(r"<[a-z][\w-]*[\s>]")   # harness text as the prompt, e.g. <task-notification>
 
 WORKING, NEEDS_YOU, DONE, READY = "working", "needs_you", "done", "ready"
 DELIVER_AT = ("prompt", "stop")  # hook events whose text the agent takes as the user's
@@ -57,8 +57,8 @@ class Agent:
     def name(self) -> str:
         if self.title:
             return self.title
-        base = os.path.basename(self.cwd.rstrip("/\\")) if self.cwd else ""
-        return base or self.label
+        # not os.path.basename: the daemon in WSL gets Windows paths and must split those too
+        return re.split(r"[\\/]", self.cwd.rstrip("/\\"))[-1] or self.label
 
 
 def _clip(text: str) -> str:

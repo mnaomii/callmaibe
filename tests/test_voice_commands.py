@@ -63,6 +63,18 @@ CASES = [
     ("Message two run the tests thanks", "message", 2, "run the tests"),
     ("tell too to rerun", "message", 2, "rerun"),
     ("send a message to number 3: hold on", "message", 3, "hold on"),
+    # message, phrased freely
+    ("another message for two: run the tests", "message", 2, "run the tests"),
+    ("Another message for two.", "message", 2, ""),
+    ("I want to leave a message for two", "message", 2, ""),
+    ("I'd like to leave another message for thesis, use log scale", "message", 2, "use log scale"),
+    ("can you tell two that the build is broken", "message", 2, "the build is broken"),
+    ("Could you please tell thesis to stop", "message", 2, "stop"),
+    ("one more message to two, rerun the tests", "message", 2, "rerun the tests"),
+    ("message two again", "message", 2, ""),
+    ("Message two again: use the other data", "message", 2, "use the other data"),
+    ("okay, leave a message for number three", "message", 3, ""),
+    ("please send a message to callmaibe", "message", 1, ""),
     # repeat
     ("repeat", "repeat", None, ""),
     ("Say that again.", "repeat", None, ""),
@@ -109,6 +121,13 @@ CASES = [
     ("tell me a joke", "unknown", None, ""),
     ("message for bob: hi", "unknown", None, ""),
     ("what for", "unknown", None, ""),
+    ("switch the chart to log scale", "unknown", None, ""),
+    ("I can tell two things are broken", "unknown", None, ""),
+    ("I read the message for two hours", "unknown", None, ""),
+    ("the message for two was wrong", "unknown", None, ""),
+    ("did you get my message to two", "unknown", None, ""),
+    ("I sent a message to bob", "unknown", None, ""),
+    ("one more thing for two", "unknown", None, ""),
 ]
 
 
