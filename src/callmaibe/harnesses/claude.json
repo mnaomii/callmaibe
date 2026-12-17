@@ -1,0 +1,37 @@
+{
+  "harness": "claude",
+  "label": "Claude Code",
+  "docs": ["https://code.claude.com/docs/en/hooks"],
+  "verified": "2026-11-02",
+  "fields": {
+    "event": "hook_event_name",
+    "session_id": "session_id",
+    "cwd": "cwd",
+    "prompt": "prompt",
+    "title": "session_title",
+    "message": "message",
+    "notification_type": "notification_type",
+    "last_message": "last_assistant_message",
+    "tool_name": "tool_name",
+    "question": "tool_input.questions.question"
+  },
+  "events": {
+    "SessionStart": "start",
+    "UserPromptSubmit": "prompt",
+    "PreToolUse": "ask",
+    "PostToolUse": "tool",
+    "Notification": "waiting",
+    "Stop": "stop",
+    "SessionEnd": "end"
+  },
+  "needs_you": {
+    "notification_types": ["permission_prompt", "elicitation_dialog", "elicitation_url_dialog",
+                           "agent_needs_input"],
+    "tools": ["AskUserQuestion"]
+  },
+  "output": {
+    "prompt": {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "{text}"}},
+    "tool": {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": "{text}"}},
+    "stop": {"decision": "block", "reason": "{text}"}
+  }
+}

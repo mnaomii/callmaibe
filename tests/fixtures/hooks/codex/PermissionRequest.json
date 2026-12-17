@@ -1,0 +1,1 @@
+{"session_id": "s-2", "transcript_path": "/tmp/r.jsonl", "cwd": "/work/app", "model": "gpt-5", "hook_event_name": "PermissionRequest", "turn_id": "t1", "tool_name": "Bash", "tool_input": {"command": "rm -rf build", "description": "Delete the build folder"}}

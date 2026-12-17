@@ -218,6 +218,24 @@ callmaibe test-call
 
 More detail: [docs/usage.md](docs/usage.md).
 
+### Calling in (preview)
+
+Phone the agent's SIP address to hear what your agent sessions are doing, and leave one of
+them a message. It works with Claude Code, Codex CLI and Gemini CLI, and is off by default.
+
+1. `callmaibe pin set`: a 6-12 digit keypad PIN. Only a hash is stored.
+2. `callmaibe hooks install` (add `--harness codex` or `--harness gemini` for those), then
+   restart the agent sessions so they load the hooks.
+3. `callmaibe inbound on`.
+4. Call the agent's address from the Linphone app (only `callee.uri` may call), type the PIN
+   and `#`, and listen to the briefing.
+
+On the call, say a number ("two") for details, "message for two: run the tests again",
+"repeat" or "bye". A message reaches the agent when it finishes what it's doing, or with
+your next prompt there. `callmaibe sessions` shows the same list in the terminal. After 3
+wrong PINs nobody can call in for 15 minutes (`callmaibe inbound unlock` ends that). The
+design is in [docs/INBOUND.md](docs/INBOUND.md).
+
 ## Session behaviour
 
 Claude Code gives hooks a session id but gives MCP servers none. So callmaibe identifies a session by the **Claude Code process**: both the `/call` hook and the MCP server look for the nearest ancestor process named `claude` (falling back to `node`) and use `claude-<pid>` as the key. In a plain terminal the key is `local`. What follows from that:
@@ -288,6 +306,12 @@ enabled = true                 # global kill switch default; sessions still need
 decline_snooze_min = 30
 once_permit_min = 10           # how long /call now stays valid
 quiet_hours = []               # none; e.g. [{ days = "mon-fri", from = "09:00", to = "17:00" }]
+
+[inbound]                      # calling in; switch it on with `callmaibe inbound on`
+allow = []                     # who may call in; empty = callee.uri
+require_pin = true             # keypad PIN after answering (`callmaibe pin set`)
+pin_tries = 3                  # wrong PINs per call before the lockout
+lockout_min = 15
 
 [daemon]
 host = "127.0.0.1"
@@ -364,7 +388,7 @@ Where this stands:
 - Not tested: the macOS SIP wheel, and the installers have only been dry-run (`install.ps1 -DryRun`, `bash -n` on `install.sh`).
 - Known limits: the Linux pjsua2 wheel bundles OpenSSL 1.0.2 (end of life) and has no Opus; SIP needs Python 3.12.
 
-Roadmap: barge-in and sentence-streamed TTS polish, PyPI release, our own pjsua2 wheels (OpenSSL 3, Opus), inbound calls, PSTN through a SIP trunk, SIP MESSAGE commands, other agents. See [docs/PLAN.md](docs/PLAN.md).
+Roadmap: barge-in and sentence-streamed TTS polish, PyPI release, our own pjsua2 wheels (OpenSSL 3, Opus), talking to an agent live when you call in, PSTN through a SIP trunk, SIP MESSAGE commands, other agents. See [docs/PLAN.md](docs/PLAN.md).
 
 ## Contributing
 

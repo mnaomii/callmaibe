@@ -104,6 +104,16 @@ class PolicyCfg:
 
 
 @dataclass
+class InboundCfg:
+    """Calling in to check on agents. The on/off switch is `callmaibe inbound on|off`."""
+    allow: list[str] = field(default_factory=list)  # who may call in; empty = callee.uri
+    require_pin: bool = True                        # keypad PIN after answering (`callmaibe pin set`)
+    pin_env: str = "CALLMAIBE_PIN_HASH"             # env var with the PIN hash (WSL has no keyring)
+    pin_tries: int = 3                              # wrong PINs per call before the lockout
+    lockout_min: float = 15                         # nobody can call in this long after that
+
+
+@dataclass
 class DaemonCfg:
     host: str = "127.0.0.1"
     port: int = 47823
@@ -121,6 +131,7 @@ class Config:
     stt: STTCfg = field(default_factory=STTCfg)
     conversation: ConversationCfg = field(default_factory=ConversationCfg)
     policy: PolicyCfg = field(default_factory=PolicyCfg)
+    inbound: InboundCfg = field(default_factory=InboundCfg)
     daemon: DaemonCfg = field(default_factory=DaemonCfg)
 
 

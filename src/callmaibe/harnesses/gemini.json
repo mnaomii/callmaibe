@@ -1,0 +1,35 @@
+{
+  "harness": "gemini",
+  "label": "Gemini",
+  "docs": ["https://geminicli.com/docs/hooks/reference/", "https://geminicli.com/docs/hooks/"],
+  "verified": "2026-11-02",
+  "fields": {
+    "event": "hook_event_name",
+    "session_id": "session_id",
+    "cwd": "cwd",
+    "prompt": "prompt",
+    "title": null,
+    "message": "message",
+    "notification_type": "notification_type",
+    "last_message": "prompt_response",
+    "tool_name": "tool_name",
+    "question": null
+  },
+  "events": {
+    "SessionStart": "start",
+    "BeforeAgent": "prompt",
+    "AfterTool": "tool",
+    "Notification": "waiting",
+    "AfterAgent": "stop",
+    "SessionEnd": "end"
+  },
+  "needs_you": {
+    "notification_types": ["ToolPermission"],
+    "tools": []
+  },
+  "output": {
+    "prompt": {"hookSpecificOutput": {"hookEventName": "BeforeAgent", "additionalContext": "{text}"}},
+    "tool": {"hookSpecificOutput": {"hookEventName": "AfterTool", "additionalContext": "{text}"}},
+    "stop": {"decision": "deny", "reason": "{text}"}
+  }
+}

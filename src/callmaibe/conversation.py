@@ -4,6 +4,7 @@ Interface used by the daemon:
 
     mgr = CallManager(telephony, tts, stt, cfg)
     mgr.start(message, topic=None) -> TurnResult     # dial, ring, speak, listen
+    mgr.accept(call) -> call_id | None               # answer an incoming call (the lobby)
     mgr.say(call_id, message, expect_reply=True) -> TurnResult
     mgr.end(call_id, message=None) -> TurnResult     # IN_CALL if they talk over the goodbye
     mgr.active() -> dict | None                      # {"call_id", "state", "started_at", "turns"}
@@ -91,6 +92,7 @@ class _Session:
     wav: wave.Wave_write | None = None
     ear: "_Ear | None" = None           # the between-turns listener, handed to the next turn
     pending: list[str] = field(default_factory=list)   # said while the agent worked
+    lobby: bool = False                 # an incoming call run by the daemon's own menu
 
     def note(self, who: str, text: str) -> None:
         if text:
@@ -318,6 +320,33 @@ class CallManager:
             except Exception as e:  # noqa: BLE001 - any failure becomes ERROR
                 return self._fail(sess, e)
 
+    def accept(self, call: Call, topic: str = "call in") -> str | None:
+        """Answer a ringing incoming call and own it like a placed one: say/end drive it.
+
+        For the daemon's own menu, so between turns there are no thinking fillers, and
+        speech while it works is dropped rather than held. None if the line is busy or the
+        caller is gone; the call is then left to the caller to reject.
+        """
+        with self._lock:
+            if self._active is not None:
+                return None
+            sess = _Session(uuid.uuid4().hex[:8], topic, lobby=True)
+            sess.call = call
+            self._active = sess
+        with sess.op_lock:
+            try:
+                call.answer()
+                if call.wait_answered(10) is not CallState.ACTIVE:
+                    self._finish(sess, TurnResult(Status.ENDED, call_id=sess.call_id),
+                                 transcript=False)
+                    return None
+                sess.answered_mono = time.monotonic()
+                log.info("call %s: answered a call from %s", sess.call_id, call.caller)
+                return sess.call_id
+            except Exception as e:  # noqa: BLE001
+                self._fail(sess, e)
+                return None
+
     def say(self, call_id: str, message: str, expect_reply: bool = True) -> TurnResult:
         sess = self._lookup(call_id)
         if sess is None:
@@ -446,7 +475,9 @@ class CallManager:
         c = self._cfg.conversation
         sess.turns += 1
         try:
-            if held := self._held(sess):
+            if sess.lobby:
+                self._held(sess)                 # the menu always speaks; they answer after
+            elif held := self._held(sess):
                 sess.note("Agent", message + " [not said: they spoke first]")
                 log.info("call %s: message held back, they spoke while the agent worked",
                          sess.call_id)
@@ -628,7 +659,7 @@ class CallManager:
         t = sess.idle_thread
         if t is not None:
             sess.idle_stop.set()
-            if t is not threading.current_thread():
+            if t is not threading.current_thread() and t.ident is not None:   # started
                 t.join()
             sess.idle_thread = None
 
@@ -695,7 +726,7 @@ class CallManager:
                     self._remember(sess, TurnResult(Status.ENDED, call_id=sess.call_id,
                                                     reason=reason))
                     return
-                if now >= next_cue and not call.playing() and not ear.in_speech:
+                if now >= next_cue and not sess.lobby and not call.playing() and not ear.in_speech:
                     if pcm := self._idle_sound(slot, heard):    # (after any ack, not over them)
                         call.play(pcm)
                     slot += 1
