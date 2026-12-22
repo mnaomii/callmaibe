@@ -2,6 +2,8 @@
 
 import io
 import json
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -209,3 +211,17 @@ def test_session_start_starts_a_missing_daemon(tmp_path, monkeypatch):
         json.dumps(payload("claude", "SessionStart")).encode())))
     assert cli.cmd_hook_harness(cfg, "claude") == 0
     assert spawned == [1]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows creation flags")
+def test_spawn_keeps_the_daemon_windowless(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALLMAIBE_HOME", str(tmp_path))
+    cfg = Config()
+    cfg.daemon.runner = "native"    # no WSL command, no keyring read
+    calls = []
+    monkeypatch.setattr("callmaibe.client.subprocess.Popen",
+                        lambda *a, **kw: calls.append(kw))
+    cli.DaemonClient(cfg).spawn()
+    flags = calls[0]["creationflags"]
+    assert flags & subprocess.CREATE_NO_WINDOW
+    assert not flags & subprocess.DETACHED_PROCESS
