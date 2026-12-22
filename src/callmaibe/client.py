@@ -96,8 +96,9 @@ class DaemonClient:
         """Start the daemon detached, without waiting for it."""
         kwargs: dict = {}
         if sys.platform == "win32":
-            kwargs["creationflags"] = (subprocess.DETACHED_PROCESS
-                                       | subprocess.CREATE_NEW_PROCESS_GROUP
+            # No DETACHED_PROCESS: it cancels CREATE_NO_WINDOW, so wsl.exe gets no console
+            # and its child wsl.exe opens a visible window.
+            kwargs["creationflags"] = (subprocess.CREATE_NEW_PROCESS_GROUP
                                        | subprocess.CREATE_NO_WINDOW)
         else:
             kwargs["start_new_session"] = True
